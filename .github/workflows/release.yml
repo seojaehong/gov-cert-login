@@ -48,3 +48,41 @@ jobs:
         with:
           name: setup
           path: build/out/*.exe
+
+  publish-npm:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: npm
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: 설치기 시험 및 version.py 대조
+        run: npm.cmd test
+      - name: npm 게시 여부 확인
+        id: registry
+        run: |
+          $package = Get-Content -Raw package.json | ConvertFrom-Json
+          $metadata = Invoke-RestMethod -Uri "https://registry.npmjs.org/$($package.name)" -SkipHttpErrorCheck -StatusCodeVariable status -TimeoutSec 20
+          if ($status -eq 404) {
+            Write-Output "::notice::첫 판은 npm에서 수동 게시해 주세요."
+          } elseif ($status -ne 200) {
+            throw "npm registry HTTP $status"
+          } elseif ($metadata.versions.PSObject.Properties.Name -contains $package.version) {
+            Write-Output "::notice::이미 게시된 판 $($package.version)"
+          } else {
+            'publish=true' >> $env:GITHUB_OUTPUT
+          }
+      - name: npm 신뢰 게시
+        if: steps.registry.outputs.publish == 'true'
+        run: npm.cmd publish --provenance --access public

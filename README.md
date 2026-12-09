@@ -17,6 +17,11 @@
 
 코드 서명 전이라 처음 실행할 때 「Windows의 PC 보호」 창이 뜰 수 있습니다. 「추가 정보 → 실행」을 누르세요.
 
+### npm 으로 설치
+
+Windows에서 Node.js 18 이상을 설치한 뒤 터미널에서 `npx gov-cert-login`을 실행합니다. 갱신할 때도 같은 명령을 씁니다.
+설치된 판과 최신 판을 확인하려면 `npx gov-cert-login check`를 실행합니다.
+
 ### 필요한 것
 
 - Windows 10/11 64비트, **구글 크롬**(로그인 창은 PC에 깔린 크롬으로 엽니다)
@@ -87,7 +92,7 @@ ISCC /DAppVer=$(python -c "import version; print(version.__version__)") build\in
 ### 새 판 내는 순서
 
 1. 코드 수정 → `python -m pytest tests -q`
-2. `version.py` 의 `__version__` 을 올린다 — **버전은 여기 한 곳뿐**입니다(installer.iss 에는 적지 않습니다).
+2. `version.py`의 `__version__`을 올리고 `npm/package.json`의 `version`에 같은 값을 적습니다. 설치기 시험에서 두 값을 대조합니다.
 3. `main` 에 push → `v<버전>` 태그를 push 하면 GitHub Actions가 시험·빌드 후 Releases에 setup.exe를 올립니다.
    태그와 `version.py` 가 다르면 빌드가 멈춥니다.
 4. 런처는 시작할 때 최신 릴리스를 확인해, 더 새 판이 있으면 위쪽에 「새 버전」 단추를 띄웁니다.
