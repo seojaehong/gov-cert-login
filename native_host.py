@@ -167,7 +167,10 @@ def _write_host_cmd(folder):
     try:
         data = text.encode("oem" if sys.platform == "win32" else "utf-8")
     except UnicodeEncodeError:
-        data = _short_paths(text).encode("ascii")
+        try:
+            data = _short_paths(text).encode("ascii")
+        except UnicodeEncodeError:
+            raise RuntimeError("확장 연결 등록 실패 — 설치 경로에 콘솔 코드 페이지로 쓸 수 없는 글자가 있고 짧은 경로(8.3)도 없습니다") from None
     with open(path, "wb") as f:
         f.write(data)
     return path

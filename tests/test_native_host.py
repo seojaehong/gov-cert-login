@@ -118,6 +118,14 @@ def test_host_cmd_with_hangul_exe_path(tmp_path, monkeypatch):
     exe = r"C:\Users\홍길동\AppData\Local\Programs\GovLogin\GovLogin.exe"
     monkeypatch.setattr(nh, "FROZEN", True)
     monkeypatch.setattr(nh.sys, "executable", exe)
+    try:
+        exe.encode("oem")
+    except (UnicodeEncodeError, LookupError):
+        # 콘솔 코드 페이지가 한글이 아닌 PC(영문 CI 등) + 없는 경로라 짧은 경로도 없다 → 조용히 빠지지 않고 알려야 한다
+        import pytest
+        with pytest.raises(RuntimeError):
+            nh._write_host_cmd(str(tmp_path))
+        return
     path = nh._write_host_cmd(str(tmp_path))
     raw = open(path, "rb").read()
     assert raw.startswith(b"@echo off\r\n")
