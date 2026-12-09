@@ -1,0 +1,22 @@
+{
+  "name": "gov-cert-login",
+  "version": "0.1.9",
+  "description": "공단 로그인 Windows 런처 설치 및 갱신",
+  "bin": {
+    "gov-cert-login": "bin/gov-cert-login.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "os": ["win32"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seojaehong/gov-cert-login.git",
+    "directory": "npm"
+  },
+  "files": ["bin/gov-cert-login.js", "README.md", "LICENSE"],
+  "scripts": {
+    "test": "node --test test/installer.test.js"
+  }
+}

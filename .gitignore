@@ -43,3 +43,12 @@
 !.github/
 !.github/workflows/
 !.github/workflows/release.yml
+!npm/
+!npm/package.json
+!npm/README.md
+!npm/LICENSE
+!npm/bin/
+!npm/bin/gov-cert-login.js
+!npm/test/
+!npm/test/installer.test.js
+!docs/HANDOFF_npm.md
