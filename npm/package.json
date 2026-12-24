@@ -1,6 +1,6 @@
 {
   "name": "gov-cert-login",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "description": "공단 로그인 Windows 런처 설치 및 갱신",
   "bin": {
     "gov-cert-login": "bin/gov-cert-login.js"
