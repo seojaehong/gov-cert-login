@@ -788,8 +788,99 @@ def login_kosha(page, site_cfg, cert, pw):
     return False
 
 
+HOMETAX_HOME = "https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml&menuCd=index3"
+# 로그인된 첫 화면(index4)은 이 창에서 스크립트 오류로 cmErrorPage 로 튕긴다(261224 실측). 전자세금계산서 목록 화면은 정상이라 그리로 보낸다.
+HOMETAX_LIST = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
+                "&tmIdx=46&tm2lIdx=4609050000&tm3lIdx=4609050100")
+
+
+def _hometax_row(fr, cn):
+    """인증서 창 목록에서 CN 전체가 같은 행의 링크(없으면 None). 같은 사무소에 은행용·전자세금용이 함께 있어 앞 글자만으로는 갈리지 않는다.
+    칸 글자는 잘려 있고 전체 CN 은 링크의 aria-label(「<CN> 선택됨」)에 있다(261224 실측)."""
+    want = re.sub(r"\s+", "", cn)
+    links = fr.locator("#dataTable tbody tr a[aria-label]")
+    for i in range(links.count()):
+        if re.sub(r"\s+", "", links.nth(i).get_attribute("aria-label") or "").startswith(want):
+            return links.nth(i)
+    return None
+
+
+def _hometax_logged_in(page):
+    """첫 화면을 그리는 도중 로그아웃 상태에서도 「로그아웃」이 잠깐 보인다(261224 — 인증서 창을 열기도 전에 「로그인 성공」 오판).
+    로그인 상자가 없고 「로그아웃」이 보이는 상태가 2초 간격 두 번 이어질 때만 로그인으로 본다."""
+    for n in range(2):
+        try:
+            if n:
+                page.wait_for_timeout(2000)
+            if "/error/" in page.url or not _work24_logged_in(page) or page.locator("#mf_txppWframe_loginboxFrame_anchor22").is_visible():
+                return False
+        except Exception:  # noqa: BLE001 — 이동 중이면 다음 회차에 다시 본다
+            return False
+    return True
+
+
+def _hometax_leave_error(page):
+    if "/error/" in page.url:
+        page.goto(HOMETAX_LIST, wait_until="commit", timeout=60000)
+        page.wait_for_timeout(4000)
+
+
+def login_hometax(page, site_cfg, cert, pw):
+    """국세청 홈택스 — 첫 화면 로그인 상자 「공동·금융인증」 → 인증서 창(iframe#dscert, NTSMagicLine4Web) → 하드디스크 목록에서
+    CN 이 같은 행 → #input_cert_pw → #btn_confirm_iframe (261224 실측). 노동포털과 같은 MagicLine 계열이다.
+    로그인만 한다 — 세금계산서 발급·신고 제출은 하지 않는다."""
+    page.goto(HOMETAX_HOME, wait_until="domcontentloaded", timeout=60000)
+    btn = page.locator("#mf_txppWframe_loginboxFrame_anchor22")
+    for _ in range(30):  # WebSquare 가 화면을 늦게 그린다
+        page.wait_for_timeout(1000)
+        _hometax_leave_error(page)  # 이미 로그인된 창이면 첫 화면이 오류로 튕긴다
+        if _hometax_logged_in(page):
+            return True
+        if btn.count() and btn.is_visible():
+            break
+    else:
+        raise RuntimeError("홈택스 첫 화면에서 「공동·금융인증」을 찾지 못했습니다.")
+    page.wait_for_timeout(1500)
+    btn.click()
+    for _ in range(30):
+        page.wait_for_timeout(1000)
+        fr = next((f for f in page.frames if "NTSMagicLine4Web" in f.url), None)
+        if fr and fr.locator("#btn_confirm_iframe").is_visible():
+            break
+    else:
+        raise RuntimeError("홈택스 인증서 창이 뜨지 않았습니다(MagicLine4NX 설치·실행 확인).")
+    if cert.get("files"):
+        raise RuntimeError("홈택스는 PC 에 설치된 인증서(NPKI)만 지원합니다 — pfx 파일은 아직 안 됩니다.")
+    row = None
+    for n in range(14):  # 창이 뜨면 하드디스크 목록을 스스로 읽는다. 이때 「하드디스크」를 누르면 드라이브 선택으로 바뀌어 목록이 지워진다
+        page.wait_for_timeout(1000)
+        row = _hometax_row(fr, cert["cn"])
+        if row:
+            break
+        if n == 7:  # 다른 저장 위치로 열렸을 때만 드라이브를 직접 고른다
+            fr.locator("#stg_hdd").click()
+            page.wait_for_timeout(1000)
+            c_drive = fr.get_by_text(re.compile(r"\(C:?\)")).first
+            if c_drive.is_visible():
+                c_drive.click()
+    if not row:
+        raise RuntimeError("홈택스 인증서 창 목록에 이 인증서가 없습니다.")
+    row.click()
+    if pw is None:
+        print("[dry] 홈택스 인증서 창·목록 선택까지 확인")
+        return False
+    fr.locator("#input_cert_pw").first.fill(pw)
+    fr.locator("#btn_confirm_iframe").click()
+    for _ in range(25):
+        page.wait_for_timeout(1500)
+        _hometax_leave_error(page)
+        if _hometax_logged_in(page):
+            return True
+    return False
+
+
 SITES ={"comwel": login_comwel, "nps": login_nps, "nhis": login_nhis, "hsfms": login_hsfms, "work24": login_work24,
-        "labor": login_labor, "kosha": login_kosha}
+        "labor": login_labor, "kosha": login_kosha, "hometax": login_hometax}
 
 
 def _port_alive(port):
@@ -873,7 +964,7 @@ def login(target, cert_idx, keep, dry=False, restart=False):
                                                         ignore_default_args=["--disable-extensions"],  # 프로필에 올린 확장(4대보험 처리결과 등)이 돌게 — Playwright 기본값은 확장 끔(261128)
                                                         viewport={"width": 1400, "height": 900},
                                                         args=["--remote-debugging-port=" + port]  # 로그인 뒤 다른 스크립트가 connect_over_cdp 로 붙는다
-                                                        + (["--disable-features=LocalNetworkAccessChecks"] if site in ("nhis", "hsfms", "labor", "kosha") else []))  # 보안모듈 데몬(127.0.0.1) 접속 허용 — 건보 261103, 노동포털 MagicLine4NX 261122
+                                                        + (["--disable-features=LocalNetworkAccessChecks"] if site in ("nhis", "hsfms", "labor", "kosha", "hometax") else []))  # 보안모듈 데몬(127.0.0.1) 접속 허용 — 건보 261103, 노동포털 MagicLine4NX 261122
         try:
             ctx = _open()
         except Exception as e:  # noqa: BLE001 — 남은 크롬이 프로필을 쥐고 있던 경우 한 번만 다시 연다
