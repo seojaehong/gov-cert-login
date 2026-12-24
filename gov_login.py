@@ -996,8 +996,10 @@ def login(target, cert_idx, keep, dry=False, restart=False):
             ctx.on("close", lambda _c: closed.append(1))
             # 창이 닫혀도 ctx.pages 가 안 비는 경우가 있어(프로세스가 남는다, 261104 실측 10개) 포트 응답도 본다
             try:
-                while ctx.pages and not closed and _port_alive(port):
+                dead = 0  # PC 가 바쁘면 멀쩡한 창도 응답이 늦는다 — 한 번 늦었다고 닫지 않는다(261224 홈택스 작업 중 창이 두 번 닫힘)
+                while ctx.pages and not closed and dead < 5:
                     time.sleep(3)
+                    dead = 0 if _port_alive(port) else dead + 1
             except Exception:  # noqa: BLE001
                 pass
         ctx.close()
