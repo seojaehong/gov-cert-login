@@ -1,5 +1,6 @@
 """포트별 로그인 상태 한 줄 출력. python login_state.py 9337 9338"""
 import sys
+from playwright.sync_api import Page
 
 from playwright.sync_api import sync_playwright
 
@@ -8,6 +9,15 @@ INSURE4_AGREE = "updateTrsmAgreYmdView"  # 4insure 이용약관 재동의 화면
 
 def logged_in(url, text):
     return INSURE4_AGREE not in url and any(k in text for k in ("로그아웃", "신규문서", "단위사업장 기호"))
+
+
+def page_logged_in(page: Page) -> bool:
+    try:
+        text = " ".join(f.evaluate("() => document.body ? document.body.innerText.slice(0, 6000) : ''")
+                        for f in page.frames)
+    except Exception:
+        return False
+    return logged_in(page.url, text)
 
 
 def main():
@@ -23,11 +33,7 @@ def main():
             pages = [pg for c in br.contexts for pg in c.pages if pg.url.startswith("http")]
             st = []
             for pg in pages:
-                try:
-                    t = " ".join(f.evaluate("() => document.body ? document.body.innerText.slice(0, 6000) : ''") for f in pg.frames)
-                except Exception:  # noqa: BLE001
-                    t = ""
-                st.append(("로그인됨" if logged_in(pg.url, t) else "미로그인") + " " + pg.url[:50])
+                st.append(("로그인됨" if page_logged_in(pg) else "미로그인") + " " + pg.url[:50])
             print(port, " | ".join(st) or "페이지없음")
             br.close()
 
