@@ -1002,6 +1002,46 @@ def _resolve(target):
     return k["site"], cfg, k["profile"], str(k["port"]), target.replace(":", "_")
 
 
+# 자동화 방식으로 띄운 크롬에는 인증서 로그인 응답을 비워 보내는 사이트(261231 홈택스 — 4조건 비교 실측).
+# 크롬을 평소처럼 띄우고 포트로 붙는다. 브라우저가 알리는 값은 바꾸지 않는다.
+PLAIN_CHROME = {"hometax"}
+LOCAL_DAEMON = {"nhis", "hsfms", "labor", "kosha", "hometax", "insure4"}  # 보안모듈 데몬(127.0.0.1) 접속 허용 — 건보 261103, 노동포털 261122
+
+
+def _chrome_path():
+    import winreg
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            path = winreg.QueryValue(root, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe").strip('"')
+        except OSError:
+            continue
+        if os.path.isfile(path):
+            return path
+    raise RuntimeError("크롬을 찾지 못했습니다. 크롬을 설치한 뒤 다시 눌러 주세요.")
+
+
+def _open_plain(p, profile, port, site):
+    """크롬을 평소처럼 띄우고 붙은 뒤 (컨텍스트, 닫는 함수)를 돌려준다."""
+    import subprocess
+    subprocess.Popen([_chrome_path(), "--user-data-dir=" + os.path.abspath(profile), "--remote-debugging-port=" + port,
+                      "--no-first-run", "--no-default-browser-check", "--window-size=1400,1000"]
+                     + (["--disable-features=LocalNetworkAccessChecks"] if site in LOCAL_DAEMON else []) + ["about:blank"])
+    for _ in range(40):
+        if _port_alive(port):
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("크롬 창이 20초 안에 열리지 않았습니다.")
+    browser = p.chromium.connect_over_cdp("http://127.0.0.1:" + port)
+
+    def close():
+        try:
+            browser.new_browser_cdp_session().send("Browser.close")
+        except Exception:  # noqa: BLE001 — 사람이 먼저 창을 닫았다
+            pass
+    return browser.contexts[0], close
+
+
 def login(target, cert_idx, keep, dry=False, restart=False):
     site, site_cfg, profile, port, tag = _resolve(target)
     cert = _pick_cert(site_cfg, cert_idx)
@@ -1010,18 +1050,21 @@ def login(target, cert_idx, keep, dry=False, restart=False):
     _clear_stale_profile(profile, port, force=restart)
     with sync_playwright() as p:
         def _open():
-            return p.chromium.launch_persistent_context(profile, channel="chrome", headless=False,
+            if site in PLAIN_CHROME:
+                return _open_plain(p, profile, port, site)
+            c = p.chromium.launch_persistent_context(profile, channel="chrome", headless=False,
                                                         ignore_default_args=["--disable-extensions"],  # 프로필에 올린 확장(4대보험 처리결과 등)이 돌게 — Playwright 기본값은 확장 끔(261128)
                                                         viewport={"width": 1400, "height": 900},
                                                         args=["--remote-debugging-port=" + port]  # 로그인 뒤 다른 스크립트가 connect_over_cdp 로 붙는다
-                                                        + (["--disable-features=LocalNetworkAccessChecks"] if site in ("nhis", "hsfms", "labor", "kosha", "hometax", "insure4") else []))  # 보안모듈 데몬(127.0.0.1) 접속 허용 — 건보 261103, 노동포털 MagicLine4NX 261122
+                                                        + (["--disable-features=LocalNetworkAccessChecks"] if site in LOCAL_DAEMON else []))
+            return c, c.close
         try:
-            ctx = _open()
+            ctx, close = _open()
         except Exception as e:  # noqa: BLE001 — 남은 크롬이 프로필을 쥐고 있던 경우 한 번만 다시 연다
             print("창 열기 실패 — 남은 크롬을 정리하고 한 번 더 엽니다:", type(e).__name__, str(e).splitlines()[0][:200])
             _clear_stale_profile(profile, port)
             time.sleep(2)
-            ctx = _open()
+            ctx, close = _open()
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         msgs = []
         # 「키보드보안 설치·적용」 권유 확인창은 취소(설치·다운로드로 빠지지 않게), 나머지는 확인
@@ -1052,7 +1095,7 @@ def login(target, cert_idx, keep, dry=False, restart=False):
                     dead = 0 if _port_alive(port) else dead + 1
             except Exception:  # noqa: BLE001
                 pass
-        ctx.close()
+        close()
     return ok
 
 
