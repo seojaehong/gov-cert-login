@@ -258,7 +258,9 @@ class _Progress:
             with app_link.account_lock(self.target, timeout=15):
                 deps = app_link.RealDeps()
                 record = deps.progress(self.target) or {}
-                if record.get("pid") not in (os.getpid(), os.getppid()):  # 가상환경 실행기는 부모 pid 로 적힌다
+                # 가상환경의 python.exe 는 진짜 파이썬을 자식으로 띄워, 띄운 쪽이 적은 pid 가 우리 부모다
+                handed = first and record.get("state") == "starting" and record.get("pid") == os.getppid()
+                if record.get("pid") != os.getpid() and not handed:
                     if not first:
                         return
                     if app_link.progress_status(record, deps) in app_link.ACTIVE:
@@ -1151,7 +1153,8 @@ def _hide(text: str) -> str:
         for s in {v, repr(v)[1:-1], json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]}:
             text = text.replace(s, "●●●")
     for number in sorted(_numbers, key=len, reverse=True):
-        text = re.sub(rf"(?<!\d){'-?'.join(number)}(?!\d)", "●●●", text)
+        # 사업자번호 뒤에 한 자리가 붙은 사업장관리번호(11자리)도 가린다. 더 긴 숫자는 다른 번호라 둔다
+        text = re.sub(rf"(?<!\d){'-?'.join(number)}(?:-?\d)?(?!\d)", "●●●", text)
     return text
 
 

@@ -259,6 +259,9 @@ def test_local_chrome_frames_hint_and_blocked_tabs(tmp_path: Path, monkeypatch: 
         assert not check()  # 목록에서는 맞는 주소였지만 지금 문서의 출처는 아니다
         monkeypatch.setattr(link, "_site_url", lambda site, url: (url + "/").startswith(local))
         assert check()
+        key["cfg"]["account_hint"] = "^가상"
+        assert not check()  # 계정 이름은 맞지만 그 문서에 로그인 표시가 없다
+        page.evaluate("() => document.body.append('로그아웃')")
         key["cfg"]["account_hint"] = "로그아웃"
         assert not check()
         key["cfg"]["account_hint"] = "^가상"
@@ -413,10 +416,19 @@ def test_existing_login_untouched(monkeypatch: pytest.MonkeyPatch, stranger: int
 def test_venv_launcher_pid_is_not_a_rival(fake_login: tuple[MagicMock, list], monkeypatch: pytest.MonkeyPatch) -> None:
     """가상환경의 python.exe 는 진짜 파이썬을 자식으로 띄우므로 부모가 적은 pid 가 자식의 부모다."""
     monkeypatch.setattr(link.RealDeps, "progress",
-                        lambda *_: dict(state="starting", reason=None, pid=os.getppid(), since=time.time()))
+                        lambda *_: dict(state="starting", reason=None, since=time.time(),
+                                         pid=os.getpid() if fake_login[1] else os.getppid()))
     monkeypatch.setitem(gov.SITES, "nps", lambda *_: True)
     assert gov.login(KID, None, False)
     assert [e[1] for e in fake_login[1]] == ["starting", "done"]
+
+
+def test_parent_waiting_for_user_is_a_rival(monkeypatch: pytest.MonkeyPatch) -> None:
+    link.write_progress(KID, "waiting_user", pid=os.getppid())
+    monkeypatch.setattr(gov, "_login", Mock())
+    with pytest.raises(SystemExit, match="이미 로그인하는 중입니다"):
+        gov.login(KID, None, False)
+    gov._login.assert_not_called()
 
 
 def test_handoff_and_late_records(monkeypatch: pytest.MonkeyPatch, stranger: int) -> None:
@@ -471,6 +483,7 @@ def test_hide_numbers_in_dialog_log(fake_login: tuple[MagicMock, list], monkeypa
     text = "123-45-67890-1 12345678901 987-65-43210 9876543210"
     monkeypatch.setattr(gov, "_numbers", {"1234567890"})
     assert gov._hide("접수 912345678907") == "접수 912345678907"
+    assert gov._hide("123-45-67890-1, 12345678901, 1234567890.") == "●●●, ●●●, ●●●."
     gov._numbers.clear()
     page, _ = fake_login
     page.on.side_effect = lambda _, cb: cb(Mock(message=text))

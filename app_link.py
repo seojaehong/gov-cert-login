@@ -292,7 +292,9 @@ def _window(key: dict, pid: int) -> str:
 _MAX_RESPONSE = 8 * 1024 * 1024
 _FRAME = """(() => {
     const e = self === top && document.getElementById('mf_wfm_header_txt_memberName');
-    return [self.origin, document.body ? document.body.innerText.slice(0, 6000) : '',
+    let href = location.href;
+    try { href = top.location.href; } catch (e) {}
+    return [self.origin, href, document.body ? document.body.innerText.slice(0, 6000) : '',
             e && e.offsetParent ? e.innerText.trim() : ''];
 })()"""
 
@@ -376,11 +378,11 @@ async def _page(port: int, site: str, target: dict, hint: str) -> bool:
             elif msg.get("id") in pending:
                 pending.remove(msg["id"])
                 value = msg.get("result", {}).get("result", {}).get("value")
-                if isinstance(value, list) and len(value) == 3:
-                    origin, text, member = value
+                if isinstance(value, list) and len(value) == 4:
+                    origin, href, text, member = value
                     # The tab may have moved since /json/list, so judge each document by its own origin.
-                    if _site_url(site, origin) and (
-                            bool(member and re.search(hint, member)) if hint else logged_in(target["url"], text)):
+                    if (_site_url(site, origin) and logged_in(href, text)
+                            and (not hint or member and re.search(hint, member))):
                         return True
         return False
     finally:
