@@ -392,3 +392,16 @@ def test_two_simultaneous_opens_spawn_once(window: str, restart: bool) -> None:
         replies = [future.result(timeout=5) for future in futures]
     for reply in replies:
         check(reply, deps, result(k, "starting"), spawn=(k["id"], window == "ours"))
+
+
+def test_busy_lock_reports_starting_without_spawn() -> None:
+    k = key()
+    deps = FakeDeps([k])
+
+    @contextmanager
+    def busy(key_id: str) -> Iterator[None]:
+        raise TimeoutError(key_id)
+        yield
+
+    deps.lock = busy
+    check(app_link.answer(encode(OPEN), deps), deps, result(k, "starting"))
