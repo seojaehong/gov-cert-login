@@ -86,6 +86,19 @@ def _digits(s):
     return "".join(ch for ch in str(s or "") if ch.isdigit())
 
 
+def _pin_ports(data):
+    """포트를 적지 않은 옛 키에 지금 쓰는 번호를 적어 둔다 — 새 키가 그 번호를 받거나, 계정을 지울 때 번호가 밀리지 않게.
+    이미 다른 키와 겹친 번호는 적지 않는다(고치는 계정이면 새 번호를 받는다)."""
+    now = {k["id"]: k["port"] for k in keys()}
+    used = {int(s["port"]) for a in data["accounts"] for s in a.get("sites", {}).values() if "port" in s}
+    for a in data["accounts"]:
+        for sid, sc in a.get("sites", {}).items():
+            p = now.get(f"{a['id']}:{sid}")
+            if "port" not in sc and p and p not in used:
+                sc["port"] = p
+                used.add(p)
+
+
 def upsert(form, cert_cns):
     """설정 화면 입력(비밀값 제외) → accounts.json 에 반영하고 계정 id 를 돌려준다.
     form = {"id"(있으면 수정), "label", "cert_cn", "sites": {"comwel": {"mode", "bizno", "account_hint"}, "nps": {"mng_no"}, "nhis": {}, "hometax": {}}}
@@ -93,13 +106,14 @@ def upsert(form, cert_cns):
     label = str(form.get("label") or "").strip()
     if not label:
         raise ValueError("계정 이름을 적어 주세요.")
-    if form.get("cert_cn") not in cert_cns:
-        raise ValueError("인증서를 골라 주세요.")
     sites_in = form.get("sites") or {}
     if not sites_in:
         raise ValueError("쓸 사이트를 하나 이상 골라 주세요.")
     data = load()
+    _pin_ports(data)
     acct = next((a for a in data["accounts"] if a["id"] == form.get("id")), None)
+    if form.get("cert_cn") not in cert_cns and not (acct and form.get("cert_cn") and form["cert_cn"] == acct.get("cert_cn")):
+        raise ValueError("인증서를 골라 주세요.")  # 쓰던 인증서면 USB 를 뺀 채 다른 칸만 고칠 수 있다
     if acct is None:
         n = 1
         while any(a["id"] == f"a{n}" for a in data["accounts"]):
@@ -169,12 +183,7 @@ def upsert(form, cert_cns):
         new[sid] = sc
     acct["sites"] = new
     # 새 키는 포트를 고정해 둔다 — 계정을 지우거나 순서가 바뀌어도 다른 키의 창·포트가 흔들리지 않게
-    # 포트를 적지 않은 옛 키도 지금 쓰는 번호가 있다 — 그 번호를 그대로 적어 두고 새 키에는 주지 않는다
-    now = {k["id"]: k["port"] for k in keys()}
-    for sid, sc in new.items():
-        if "port" not in sc and f"{acct['id']}:{sid}" in now:
-            sc["port"] = now[f"{acct['id']}:{sid}"]
-    used = set(now.values()) | {int(s["port"]) for a in data["accounts"] for s in a["sites"].values() if "port" in s}
+    used = {int(s["port"]) for a in data["accounts"] for s in a["sites"].values() if "port" in s}
     p = 9400
     for sc in new.values():
         if "port" not in sc:
@@ -188,6 +197,7 @@ def upsert(form, cert_cns):
 
 def remove(acct_id):
     data = load()
+    _pin_ports(data)
     data["accounts"] = [a for a in data["accounts"] if a["id"] != acct_id]
     save(data)
 

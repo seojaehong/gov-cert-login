@@ -34,11 +34,17 @@ def put(name, value):
     os.replace(tmp, SECRETS)
 
 
+USED = set()  # 이번 실행에서 꺼낸 값 — 기록에서 지울 때만 쓴다
+
+
 def get(name):
     d = _load()
     if name not in d:
         return None
-    return win32crypt.CryptUnprotectData(base64.b64decode(d[name]), ENTROPY, None, None, 0)[1].decode("utf-8")
+    v = win32crypt.CryptUnprotectData(base64.b64decode(d[name]), ENTROPY, None, None, 0)[1].decode("utf-8")
+    if v:
+        USED.add(v)
+    return v
 
 
 def has(name):

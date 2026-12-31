@@ -254,7 +254,7 @@ function drawSetup(){
   document.querySelectorAll("#tabs .tab").forEach(b=>b.onclick=()=>{cur=b.dataset.a||null;msg("");drawSetup()});
   const a=V.accounts.find(x=>x.id===cur)||{label:"",cert_cn:"",cert_pw_saved:false,sites:{}};
   document.getElementById("fdel").style.display=cur?"":"none";
-  const certOpts=V.certs.length?V.certs.map(c=>`<option value="${esc(c.cn)}"${c.cn===a.cert_cn?" selected":""}>${esc(c.cn)} · ${esc(c.issuer)} · ${esc(c.not_after)}까지</option>`).join("")
+  const certOpts=V.certs.length?V.certs.map(c=>`<option value="${esc(c.cn)}"${c.cn===a.cert_cn?" selected":""}>${esc(c.cn)} · ${esc(c.issuer)} · ${esc(c.not_after)}까지</option>`).join("")+(a.cert_cn&&!V.certs.some(c=>c.cn===a.cert_cn)?`<option value="${esc(a.cert_cn)}" selected>${esc(a.cert_cn)} · 지금 이 PC에 없음</option>`:"")
     :"";
   const st=V.sites,has=id=>id in a.sites,cw=a.sites.comwel||{},np=a.sites.nps||{};
   const mode=cw.mode||"사무대행";
@@ -265,7 +265,7 @@ function drawSetup(){
       :`<small>이 PC의 기본 위치에서 인증서를 찾지 못했습니다. 인증서가 USB나 다른 폴더에 있으면 아래에서 폴더를 지정하세요.</small>`}
     <small>${V.dirs.length?"추가로 찾는 폴더: "+V.dirs.map(esc).join(", ")+" · ":""}<button type="button" class="linkbtn" id="adddir">인증서 폴더 지정</button></small></div>
   <label class="fld"><span>인증서 비밀번호</span><input type="password" name="cert_pw" autocomplete="new-password" placeholder="${a.cert_pw_saved?"저장돼 있습니다 — 바꿀 때만 입력":"인증서 비밀번호"}">
-    ${a.cert_pw_saved?'<small class="saved">✓ 저장됨</small>':""}</label>
+    <small class="saved" id="cpsaved"${a.cert_pw_saved?"":' style="display:none"'}>✓ 저장됨</small></label>
   <div class="fld"><span>쓸 사이트</span></div>
   ${st.map(s=>{const on=has(s.id);let body="";
     if(s.id==="comwel")body=`
@@ -312,6 +312,8 @@ function drawSetup(){
   if(form.cw_mode){form.cw_mode.onchange=sync;sync()}
   form.querySelectorAll("select.sc").forEach(e=>{const w=e.closest(".body").querySelector(".scpw"),i=w.querySelector("input");
     const show=()=>{w.style.display=e.value?"":"none";const c=V.certs.find(x=>x.cn===e.value);i.placeholder=c&&c.pw_saved?"저장돼 있습니다 — 바꿀 때만 입력":"인증서 비밀번호"};e.onchange=()=>{i.value="";show()};show()});
+  if(form.cert_cn)form.cert_cn.onchange=()=>{const v=form.cert_cn.value,c=V.certs.find(x=>x.cn===v),ok=c?c.pw_saved:v&&v===a.cert_cn&&a.cert_pw_saved;
+    form.cert_pw.value="";form.cert_pw.placeholder=ok?"저장돼 있습니다 — 바꿀 때만 입력":"인증서 비밀번호";document.getElementById("cpsaved").style.display=ok?"":"none"};
   const ad=document.getElementById("adddir");if(ad)ad.onclick=async()=>{V=await api("add_cert_dir");drawSetup()};
   (form.label.value?null:form.label)?.focus();
 }

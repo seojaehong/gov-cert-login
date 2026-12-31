@@ -10,6 +10,7 @@
 """
 import argparse
 import base64
+import builtins
 import getpass
 import json
 import os
@@ -20,6 +21,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 import accounts
+import login_state
 import logkeep
 import secret_store
 from list_certs import certs, files_of
@@ -152,57 +154,51 @@ def _click_ok(page):
           ['mousedown','mouseup','click'].forEach(t => b.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window}))); }""")
 
 
-# 행에 적힌 이름 후보 — 보이는 칸 글자와, 잘린 이름의 전체가 들어 있곤 하는 속성
-ROW_NAMES_JS = """e => [...[...e.querySelectorAll('td, th')].map(x => x.innerText), e.innerText,
-  ...[e, ...e.querySelectorAll('*')].flatMap(x => ['title', 'aria-label', 'alt'].map(a => x.getAttribute(a)))].filter(Boolean)"""
+# 행마다 적힌 이름 후보 — 보이는 칸 글자와, 잘린 이름의 전체가 들어 있곤 하는 속성
+ROW_NAMES_JS = """rows => rows.map(e => [...[...e.querySelectorAll('td, th')].map(x => x.innerText), e.innerText,
+  ...[e, ...e.querySelectorAll('*')].flatMap(x => ['title', 'aria-label', 'alt'].map(a => x.getAttribute(a)))].filter(Boolean))"""
 
 
-def _name_match(texts, cn):
-    """행의 글자들이 이 CN 인가 — "full"(이름만 똑같이 적혔다) / "near"(뒤에 표시가 붙었거나 잘렸지만 다른 이름은 아니다) /
-    None(다른 이름이거나 이름이 없다)."""
+def _name_rank(texts, cn, others):
+    """행의 글자들이 이 CN 인가 — 3 이름만 똑같이 적혔다 / 2 이름 뒤에 표시가 붙었다 / 1 잘렸지만 보이는 만큼은 같다 / 0 아니다.
+    others = 이 PC 의 다른 인증서 이름. 다른 이름이 한 군데라도 적혀 있으면 아니다."""
     def tight(s):
         return re.sub(r"\s+", "", s)
-    want, head = tight(cn), tight(cn[:10])
+    want, head, others = tight(cn), tight(cn[:10]), [tight(o) for o in others]
+    longer = [o for o in others if o.startswith(want) and o != want]
     whole = re.compile(r"\s*".join(map(re.escape, want)))
-    near = other = False
+    rank = 0
     for text in texts:
         for line in re.split(r"[\t\r\n]+", text):
             s = tight(line)
-            if s == want:
-                return "full"
-            if head not in s:
-                continue
             m = whole.search(line)
-            if m:
-                rest = line[m.end():]
-                # 바로 글자가 이어지거나 한 칸 띄고 영문·숫자가 오면 더 긴 다른 이름이다(날짜는 이름이 아니다)
-                if rest[:1].isalnum() or (re.match(r"\s+[A-Za-z0-9]", rest) and not re.match(r"\s+\d{4}[-./]", rest)):
-                    other = True
-                else:
-                    near = True
-            elif want.startswith(s[s.index(head):].rstrip(".…")):
-                near = True
-            else:
-                other = True
-    return "near" if near and not other else None
+            if s == want:
+                rank = 3
+            elif m:
+                # 글자가 바로 이어지거나(…0001 → …00012, …0001-2) 짧은 번호가 붙으면 더 긴 다른 이름이다
+                if any(o in s for o in longer) or re.match(r"[-_]?\w|\s+\d{1,3}(?!\d|[-./])", line[m.end():]):
+                    return 0
+                rank = max(rank, 2)
+            elif head in s:
+                seen = s[s.index(head):].rstrip(".…")
+                if not want.startswith(seen):
+                    return 0
+                if not any(o.startswith(seen) for o in others if o != want):  # 보이는 만큼으로 다른 인증서와 갈린다
+                    rank = max(rank, 1)
+    return rank
 
 
 def _cert_row(rows, cn):
     """인증서 창 목록에서 이 인증서의 행(없으면 None). 한 사무소에 이름 앞부분이 같은 인증서가 여럿이면 앞 10글자로는 갈리지 않는다
-    (261231 — 「○○ 인천(WI)…」과 「○○ 인천(Wi)…」). 이름이 똑같은 행을 먼저 찾는다. 없으면 다른 이름이라는 표시가 없는 행만
-    후보로 보고, 후보가 여럿이면 엉뚱한 인증서를 고르지 않고 멈춘다."""
-    rows = rows.filter(has_text=cn[:10])
-    near = []
-    for i in range(rows.count()):
-        row = rows.nth(i)
-        m = _name_match(row.evaluate(ROW_NAMES_JS), cn)
-        if m == "full":
-            return row
-        if m:
-            near.append(row)
-    if len(near) > 1:
-        raise RuntimeError(f"이름이 비슷한 인증서가 {len(near)}개라 고르지 못했습니다. 인증서 창에서 직접 골라 주세요.")
-    return near[0] if near else None
+    (261231 — 「○○ 인천(WI)…」과 「○○ 인천(Wi)…」). 이름이 가장 분명한 행을 고르고, 잘린 이름만 여럿이면 엉뚱한 인증서를 고르지 않고 멈춘다."""
+    others = [c["cn"] for c in certs()]
+    ranks = [_name_rank(texts, cn, others) for texts in rows.evaluate_all(ROW_NAMES_JS)]
+    best = max(ranks, default=0)
+    if not best:
+        return None
+    if best == 1 and ranks.count(1) > 1:
+        raise RuntimeError(f"이름이 비슷한 인증서가 {ranks.count(1)}개라 고르지 못했습니다. 인증서 창에서 직접 골라 주세요.")
+    return rows.nth(ranks.index(best))
 
 
 def _fill_xwup(page, cert, pw):
@@ -848,17 +844,6 @@ HOMETAX_LIST = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/i
                 "&tmIdx=46&tm2lIdx=4609050000&tm3lIdx=4609050100")
 
 
-def _hometax_row(fr, cn):
-    """인증서 창 목록에서 CN 전체가 같은 행의 링크(없으면 None). 같은 사무소에 은행용·전자세금용이 함께 있어 앞 글자만으로는 갈리지 않는다.
-    칸 글자는 잘려 있고 전체 CN 은 링크의 aria-label(「<CN> 선택됨」)에 있다(261224 실측)."""
-    want = re.sub(r"\s+", "", cn)
-    links = fr.locator("#dataTable tbody tr a[aria-label]")
-    for i in range(links.count()):
-        if re.sub(r"\s+", "", links.nth(i).get_attribute("aria-label") or "").startswith(want):
-            return links.nth(i)
-    return None
-
-
 def _hometax_logged_in(page):
     """첫 화면을 그리는 도중 로그아웃 상태에서도 「로그아웃」이 잠깐 보인다(261224 — 인증서 창을 열기도 전에 「로그인 성공」 오판).
     로그인 상자가 없고 「로그아웃」이 보이는 상태가 2초 간격 두 번 이어질 때만 로그인으로 본다."""
@@ -908,7 +893,8 @@ def login_hometax(page, site_cfg, cert, pw):
     row = None
     for n in range(14):  # 창이 뜨면 하드디스크 목록을 스스로 읽는다. 이때 「하드디스크」를 누르면 드라이브 선택으로 바뀌어 목록이 지워진다
         page.wait_for_timeout(1000)
-        row = _hometax_row(fr, cert["cn"])
+        # 칸 글자는 잘려 있고 전체 CN 은 링크의 aria-label(「<CN> 선택됨」)에 있다(261224 실측)
+        row = _cert_row(fr.locator("#dataTable tbody tr a[aria-label]"), cert["cn"])
         if row:
             break
         if n == 7:  # 다른 저장 위치로 열렸을 때만 드라이브를 직접 고른다
@@ -936,17 +922,23 @@ def login_hometax(page, site_cfg, cert, pw):
 INSURE4_LOGIN = "https://www.4insure.or.kr/pbiz/mjon/processIdPswdLgnView.do?isInstall=1"
 
 
+def _insure4_agree(page):
+    """이용약관 재동의 화면인가 — 여기에도 로그아웃 버튼이 있을 수 있어 로그인 완료로 보지 않는다."""
+    return login_state.INSURE4_AGREE in page.url
+
+
 def login_insure4(page, site_cfg, cert, pw):
     """4대사회보험 정보연계센터(4insure.or.kr) 사업장 회원 — 「공동인증서 인증」(#btnCertLgn1) → AnySign4PC 인증서 창(261231).
     사이트에서 인증서를 먼저 등록해 둔 회원만 들어간다. 로그인만 한다 — 신고 제출은 하지 않는다."""
     _ensure_anysign()  # 페이지가 열릴 때 데몬을 찾으므로 goto 전에
     page.goto(INSURE4_LOGIN, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(3000)
-    if _work24_logged_in(page):
-        return True
-    _ensure_anysign()
-    page.click("#btnCertLgn1")
-    _fill_xwup(page, cert, pw)
+    if not _insure4_agree(page):  # 처음부터 재동의 화면이면 이미 인증서로 들어온 상태다
+        if _work24_logged_in(page):
+            return True
+        _ensure_anysign()
+        page.click("#btnCertLgn1")
+        _fill_xwup(page, cert, pw)
     if pw is None:
         return False
     told = False
@@ -954,7 +946,7 @@ def login_insure4(page, site_cfg, cert, pw):
     while n < (200 if told else 25):  # 약관 재동의가 뜨면 최대 5분 기다린다
         n += 1
         page.wait_for_timeout(1500)
-        agree = "updateTrsmAgreYmdView" in page.url
+        agree = _insure4_agree(page)
         if not agree and _work24_logged_in(page):
             return True
         if not told and agree:
@@ -1068,33 +1060,46 @@ def _open_plain(p, profile, port, site):
     proc = subprocess.Popen([_chrome_path(), "--user-data-dir=" + os.path.abspath(profile), "--remote-debugging-port=" + port,
                       "--no-first-run", "--no-default-browser-check", "--window-size=1400,1000"]
                      + (["--disable-features=LocalNetworkAccessChecks"] if site in LOCAL_DAEMON else []) + ["about:blank"])
+    def kill():
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
     try:
         end = time.time() + 20
         while not _port_alive(port):
             if proc.poll() is not None or time.time() > end:
                 raise RuntimeError("크롬 창이 열리지 않았습니다.")
             time.sleep(0.5)
-        if proc.poll() is not None:
-            raise RuntimeError("크롬 창이 바로 닫혔습니다.")
         browser = p.chromium.connect_over_cdp("http://127.0.0.1:" + port)
+        s = browser.new_browser_cdp_session()
+        pids = [i["id"] for i in s.send("SystemInfo.getProcessInfo")["processInfo"] if i["type"] == "browser"]
+        if pids != [proc.pid]:  # 거의 동시에 뜬 다른 크롬이 이 포트를 잡았다 — 그 창은 건드리지 않는다
+            raise RuntimeError("다른 크롬이 같은 포트를 쓰고 있습니다.")
+        ctx = browser.contexts[0]
     except BaseException:
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        kill()
         raise
 
     def close():
         try:
-            browser.new_browser_cdp_session().send("Browser.close")
-        except Exception:  # noqa: BLE001 — 사람이 먼저 창을 닫았다
-            pass
-    return browser.contexts[0], close
+            s.send("Browser.close")
+            proc.wait(5)
+        except Exception:  # noqa: BLE001 — 이미 닫힌 창이거나 닫기에 답이 없다
+            if proc.poll() is None:
+                kill()
+    return ctx, close
 
 
-def _hide(text, pw):
-    """오류 문장에서 비밀번호를 지운다. Playwright 는 입력에 실패하면 넣으려던 값을 오류에 적는다."""
-    for s in ({pw, repr(pw)[1:-1], json.dumps(pw)[1:-1], json.dumps(pw, ensure_ascii=False)[1:-1]} if pw else ()):
-        text = text.replace(s, "●●●")
+def _hide(text):
+    """이번 실행에서 꺼내 쓴 비밀값을 글에서 지운다. Playwright 는 입력에 실패하면 넣으려던 값을 오류에 적고, 사이트 알림이 되풀이할 수도 있다."""
+    for v in secret_store.USED:
+        for s in {v, repr(v)[1:-1], json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]}:
+            text = text.replace(s, "●●●")
     return text
+
+
+def print(*args, **kw):  # noqa: A001 — 이 파일의 모든 출력은 실행 기록에 남는다
+    builtins.print(*(_hide(str(a)) for a in args), **kw)
 
 
 def login(target, cert_idx, keep, dry=False, restart=False):
@@ -1120,37 +1125,39 @@ def login(target, cert_idx, keep, dry=False, restart=False):
             _clear_stale_profile(profile, port)
             time.sleep(2)
             ctx, close = _open()
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        msgs = []
-        # 「키보드보안 설치·적용」 권유 확인창은 취소(설치·다운로드로 빠지지 않게), 나머지는 확인
-        page.on("dialog", lambda d: (msgs.append(d.message[:200]),
-                                     d.dismiss() if (d.type == "confirm" and "키보드보안" in d.message) else d.accept()))
         try:
-            ok = SITES[site](page, site_cfg, cert, pw)
-        except BaseException as e:  # noqa: BLE001 — 예외여도 창을 남기고 사유를 파일로 남긴다
-            ok = False
-            msgs.append("예외: " + type(e).__name__ + " " + _hide(str(e), pw)[:300])
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            msgs = []
+            # 「키보드보안 설치·적용」 권유 확인창은 취소(설치·다운로드로 빠지지 않게), 나머지는 확인
+            page.on("dialog", lambda d: (msgs.append(d.message[:200]),
+                                         d.dismiss() if (d.type == "confirm" and "키보드보안" in d.message) else d.accept()))
             try:
-                page.screenshot(path=logkeep.stamped(_logs(), "fail", tag, "png"))
-            except Exception:  # noqa: BLE001
-                pass
-        pw = None
-        with open(os.path.join(_logs(), f"last_{tag}.txt"), "w", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("로그인 성공" if ok else "로그인 실패") + " | " + " / ".join(msgs[-4:]) + "\n")
-        print("로그인 성공" if ok else "로그인 실패", "| 알림:", msgs[-3:])
-        if keep:  # 실패해도 창을 남겨 사용자가 직접 마무리할 수 있게
-            print("브라우저를 열어 둡니다. 끝내려면 창을 닫으세요.")
-            closed = []
-            ctx.on("close", lambda _c: closed.append(1))
-            # 창이 닫혀도 ctx.pages 가 안 비는 경우가 있어(프로세스가 남는다, 261104 실측 10개) 포트 응답도 본다
-            try:
-                dead = 0  # PC 가 바쁘면 멀쩡한 창도 응답이 늦는다 — 한 번 늦었다고 닫지 않는다(261224 홈택스 작업 중 창이 두 번 닫힘)
-                while ctx.pages and not closed and dead < 5:
-                    time.sleep(3)
-                    dead = 0 if _port_alive(port) else dead + 1
-            except Exception:  # noqa: BLE001
-                pass
-        close()
+                ok = SITES[site](page, site_cfg, cert, pw)
+            except BaseException as e:  # noqa: BLE001 — 예외여도 창을 남기고 사유를 파일로 남긴다
+                ok = False
+                msgs.append("예외: " + type(e).__name__ + " " + _hide(str(e))[:300])
+                try:
+                    page.screenshot(path=logkeep.stamped(_logs(), "fail", tag, "png"))
+                except Exception:  # noqa: BLE001
+                    pass
+            pw = None
+            with open(os.path.join(_logs(), f"last_{tag}.txt"), "w", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("로그인 성공" if ok else "로그인 실패") + " | " + _hide(" / ".join(msgs[-4:])) + "\n")
+            print("로그인 성공" if ok else "로그인 실패", "| 알림:", msgs[-3:])
+            if keep:  # 실패해도 창을 남겨 사용자가 직접 마무리할 수 있게
+                print("브라우저를 열어 둡니다. 끝내려면 창을 닫으세요.")
+                closed = []
+                ctx.on("close", lambda _c: closed.append(1))
+                # 창이 닫혀도 ctx.pages 가 안 비는 경우가 있어(프로세스가 남는다, 261104 실측 10개) 포트 응답도 본다
+                try:
+                    dead = 0  # PC 가 바쁘면 멀쩡한 창도 응답이 늦는다 — 한 번 늦었다고 닫지 않는다(261224 홈택스 작업 중 창이 두 번 닫힘)
+                    while ctx.pages and not closed and dead < 5:
+                        time.sleep(3)
+                        dead = 0 if _port_alive(port) else dead + 1
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            close()
     return ok
 
 

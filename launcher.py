@@ -220,15 +220,16 @@ def _setup_save(form):
         if spw and pws.setdefault(cn, spw) != spw:
             raise ValueError(f"같은 인증서에 서로 다른 비밀번호를 넣었습니다({accounts.SITE[sid][2]}). 하나로 맞춰 주세요.")
     pw = pws.get(form.get("cert_cn")) or ""
+    before = {k["id"]: k["cfg"]["cert_cn"] for k in accounts.keys()}
     if not pw and not secret_store.has(form.get("cert_cn") or ""):
         raise ValueError("인증서 비밀번호를 입력해 주세요.")
     for cn, sid in picked.items():
-        if cn not in pws and not secret_store.has(cn):
+        same = before.get(f"{form.get('id')}:{sid}") == cn  # 바꾸지 않은 선택은 다른 칸을 고치는 것을 막지 않는다
+        if cn not in pws and not secret_store.has(cn) and not same:
             raise ValueError(f"{accounts.SITE[sid][2]}에 쓸 인증서의 비밀번호를 입력해 주세요.")
     rrn = "".join(ch for ch in str(secrets.get("rrn") or "") if ch.isdigit())
     if secrets.get("rrn") and len(rrn) != 13:
         raise ValueError("주민등록번호는 13자리입니다.")
-    before = {k["id"]: k["cfg"]["cert_cn"] for k in accounts.keys()}
     aid = accounts.upsert(form, cert_cns)
     for cn, spw in pws.items():
         secret_store.put(cn, spw)
