@@ -161,15 +161,20 @@ def upsert(form, cert_cns):
                 raise ValueError("국민연금 사업장관리번호는 11자리입니다.")
             sc["mng_no"] = m
         if "cert_cn" in f:  # 이 사이트만 다른 인증서. 비우면 계정 인증서를 쓴다
-            if f["cert_cn"] and f["cert_cn"] not in cert_cns:
+            if f["cert_cn"] and f["cert_cn"] not in cert_cns and f["cert_cn"] != sc.get("cert_cn"):  # USB 를 뺀 채 다른 칸만 고칠 수 있다
                 raise ValueError(f"{SITE[sid][2]}에 쓸 인증서를 다시 골라 주세요.")
             sc.pop("cert_cn", None)
-            if f["cert_cn"] and f["cert_cn"] != acct["cert_cn"]:
+            if f["cert_cn"]:
                 sc["cert_cn"] = f["cert_cn"]
         new[sid] = sc
     acct["sites"] = new
     # 새 키는 포트를 고정해 둔다 — 계정을 지우거나 순서가 바뀌어도 다른 키의 창·포트가 흔들리지 않게
-    used = {int(s["port"]) for a in data["accounts"] for s in a["sites"].values() if "port" in s}
+    # 포트를 적지 않은 옛 키도 지금 쓰는 번호가 있다 — 그 번호를 그대로 적어 두고 새 키에는 주지 않는다
+    now = {k["id"]: k["port"] for k in keys()}
+    for sid, sc in new.items():
+        if "port" not in sc and f"{acct['id']}:{sid}" in now:
+            sc["port"] = now[f"{acct['id']}:{sid}"]
+    used = set(now.values()) | {int(s["port"]) for a in data["accounts"] for s in a["sites"].values() if "port" in s}
     p = 9400
     for sc in new.values():
         if "port" not in sc:
