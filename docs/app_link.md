@@ -8,11 +8,11 @@
 {"v": 1, "do": "open", "insurer": "nps", "site": "00000000000", "account": null, "restart": false}
 {"v": 1, "do": "state", "account": "a1:nps"}
 ```
-- 키는 위에 적은 것이 모두 있어야 하고 다른 키가 있으면 안 된다. `v` 는 정수 1, `insurer` 는 `nps`·`nhis`·`comwel`, `site` 는 숫자만(`nps`·`comwel` 11자리, `nhis` 8자리), `account` 는 문자열 또는 `null`(`state` 에서는 문자열), `restart` 는 참·거짓이다. 어긋나거나 JSON 이 아니거나 64KiB 를 넘으면 `failed`/`bad_request` 다. 참·거짓을 정수로 보지 않는다.
+- 키는 위에 적은 것이 모두 있어야 하고 다른 키가 있으면 안 된다. `v` 는 정수 1, `insurer` 는 `nps`·`nhis`·`comwel`, `site` 는 숫자만(`nps`·`comwel` 11자리, `nhis` 8자리), `account` 는 문자열 또는 `null`(`state` 에서는 문자열), `restart` 는 참·거짓이다. 어긋나거나 JSON 이 아니거나 64KiB 를 넘으면 `failed`/`bad_request` 다. 참·거짓을 정수로 보지 않는다. 숫자는 `0`~`9` 만이고, 같은 키가 두 번 나오면 값이 같아도 거절한다.
 - `account` 의 기관이 `insurer` 와 다르면 `bad_request`. 이름이 맞아도 런처에 없거나 부탁을 받는 세 기관이 아니면 `unknown_account`.
 
 ## 계정 고르기 (`open` 에서 `account` 가 `null` 일 때)
-그 기관의 계정만 본다.
+그 기관의 계정만 본다. `ready` 가 거짓인 계정은 없는 것으로 본다(직접 지정해도 `unknown_account`).
 1. 설정된 번호가 `site` 와 같은 계정이 하나면 그것. 연금은 설정 `mng_no` 의 숫자 11자리, 토탈은 설정 `bizno` 의 숫자 10자리와 `site` 의 앞 10자리를 견준다. 건보는 견줄 번호가 없다.
 2. 아니면 그 기관 계정이 하나뿐일 때 그것.
 3. 계정이 없으면 `failed`/`no_account`, 그 밖에는 `choose_account`. 순서는 런처 설정의 순서다.
