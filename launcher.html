@@ -302,7 +302,7 @@ function drawSetup(){
     const sc=(a.sites[s.id]||{}).cert_cn||"";
     if(s.ready&&V.certs.length)body+=`
       <label class="fld"><span>이 사이트에 쓸 인증서</span><select name="sc_${s.id}" class="sc"><option value="">위에서 고른 인증서</option>
-        ${V.certs.map(c=>`<option value="${esc(c.cn)}"${c.cn===sc?" selected":""}>${esc(c.cn)} · ${esc(c.issuer)}</option>`).join("")}</select></label>
+        ${V.certs.map(c=>`<option value="${esc(c.cn)}"${c.cn===sc?" selected":""}>${esc(c.cn)} · ${esc(c.issuer)}</option>`).join("")}${sc&&!V.certs.some(c=>c.cn===sc)?`<option value="${esc(sc)}" selected>${esc(sc)} · 지금 이 PC에 없음</option>`:""}</select></label>
       <label class="fld scpw"><span>그 인증서의 비밀번호</span><input type="password" name="scpw_${s.id}" autocomplete="new-password"></label>`;
     return `<div class="site${on?" on":""}${s.ready?"":" soon"}" data-s="${s.id}"><label><input type="checkbox" name="site_${s.id}"${on?" checked":""}>${esc(s.org)} ${esc(s.short)}${s.ready?"":" (준비 중)"}</label>
       ${body?`<div class="body">${body}</div>`:""}</div>`}).join("")}`;
@@ -311,7 +311,7 @@ function drawSetup(){
     form.querySelectorAll(".cw-rrn").forEach(e=>e.style.display=p?"":"none")};
   if(form.cw_mode){form.cw_mode.onchange=sync;sync()}
   form.querySelectorAll("select.sc").forEach(e=>{const w=e.closest(".body").querySelector(".scpw"),i=w.querySelector("input");
-    const show=()=>{w.style.display=e.value?"":"none";const c=V.certs.find(x=>x.cn===e.value);i.placeholder=c&&c.pw_saved?"저장돼 있습니다 — 바꿀 때만 입력":"인증서 비밀번호"};e.onchange=show;show()});
+    const show=()=>{w.style.display=e.value?"":"none";const c=V.certs.find(x=>x.cn===e.value);i.placeholder=c&&c.pw_saved?"저장돼 있습니다 — 바꿀 때만 입력":"인증서 비밀번호"};e.onchange=()=>{i.value="";show()};show()});
   const ad=document.getElementById("adddir");if(ad)ad.onclick=async()=>{V=await api("add_cert_dir");drawSetup()};
   (form.label.value?null:form.label)?.focus();
 }

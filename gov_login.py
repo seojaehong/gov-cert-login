@@ -152,24 +152,57 @@ def _click_ok(page):
           ['mousedown','mouseup','click'].forEach(t => b.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window}))); }""")
 
 
+# 행에 적힌 이름 후보 — 보이는 칸 글자와, 잘린 이름의 전체가 들어 있곤 하는 속성
+ROW_NAMES_JS = """e => [...[...e.querySelectorAll('td, th')].map(x => x.innerText), e.innerText,
+  ...[e, ...e.querySelectorAll('*')].flatMap(x => ['title', 'aria-label', 'alt'].map(a => x.getAttribute(a)))].filter(Boolean)"""
+
+
+def _name_match(texts, cn):
+    """행의 글자들이 이 CN 인가 — "full"(이름만 똑같이 적혔다) / "near"(뒤에 표시가 붙었거나 잘렸지만 다른 이름은 아니다) /
+    None(다른 이름이거나 이름이 없다)."""
+    def tight(s):
+        return re.sub(r"\s+", "", s)
+    want, head = tight(cn), tight(cn[:10])
+    whole = re.compile(r"\s*".join(map(re.escape, want)))
+    near = other = False
+    for text in texts:
+        for line in re.split(r"[\t\r\n]+", text):
+            s = tight(line)
+            if s == want:
+                return "full"
+            if head not in s:
+                continue
+            m = whole.search(line)
+            if m:
+                rest = line[m.end():]
+                # 바로 글자가 이어지거나 한 칸 띄고 영문·숫자가 오면 더 긴 다른 이름이다(날짜는 이름이 아니다)
+                if rest[:1].isalnum() or (re.match(r"\s+[A-Za-z0-9]", rest) and not re.match(r"\s+\d{4}[-./]", rest)):
+                    other = True
+                else:
+                    near = True
+            elif want.startswith(s[s.index(head):].rstrip(".…")):
+                near = True
+            else:
+                other = True
+    return "near" if near and not other else None
+
+
 def _cert_row(rows, cn):
     """인증서 창 목록에서 이 인증서의 행(없으면 None). 한 사무소에 이름 앞부분이 같은 인증서가 여럿이면 앞 10글자로는 갈리지 않는다
-    (261231 — 「○○ 인천(WI)…」과 「○○ 인천(Wi)…」). 전체 CN 이 있는 행을 먼저 찾는다. 이름이 잘려 보이는 목록이면 보이는 만큼이
-    이 CN 의 앞부분인 행만 후보로 보고, 후보가 여럿이면 엉뚱한 인증서를 고르지 않고 멈춘다."""
-    want = re.sub(r"\s+", "", cn)
-    near = rows.filter(has_text=cn[:10])
-    cut = []
-    for i in range(near.count()):
-        row = near.nth(i)
-        if want in re.sub(r"\s+", "", row.evaluate("e => e.outerHTML")):
+    (261231 — 「○○ 인천(WI)…」과 「○○ 인천(Wi)…」). 이름이 똑같은 행을 먼저 찾는다. 없으면 다른 이름이라는 표시가 없는 행만
+    후보로 보고, 후보가 여럿이면 엉뚱한 인증서를 고르지 않고 멈춘다."""
+    rows = rows.filter(has_text=cn[:10])
+    near = []
+    for i in range(rows.count()):
+        row = rows.nth(i)
+        m = _name_match(row.evaluate(ROW_NAMES_JS), cn)
+        if m == "full":
             return row
-        for cell in re.split(r"[\t\n]+", row.inner_text()):
-            if cn[:10] in cell and want.startswith(re.sub(r"\s+", "", cell[cell.index(cn[:10]):]).rstrip(".…")):
-                cut.append(row)
-                break
-    if len(cut) > 1:
-        raise RuntimeError(f"이름이 비슷한 인증서가 {len(cut)}개라 고르지 못했습니다. 인증서 창에서 직접 골라 주세요.")
-    return cut[0] if cut else None
+        if m:
+            near.append(row)
+    if len(near) > 1:
+        raise RuntimeError(f"이름이 비슷한 인증서가 {len(near)}개라 고르지 못했습니다. 인증서 창에서 직접 골라 주세요.")
+    return near[0] if near else None
 
 
 def _fill_xwup(page, cert, pw):
@@ -394,8 +427,9 @@ def _fill_ksbiz(page, fr, cert, pw):
         except Exception:  # noqa: BLE001
             return
         row = _cert_row(fr.locator("tr"), cert["cn"])
-    if row:
-        row.click()
+    if not row:
+        raise RuntimeError("연금 인증서 창 목록에 이 인증서가 없습니다.")  # 고르지 못한 채 암호를 넣지 않는다
+    row.click()
     if pw is None:
         print("[dry] 브라우저 저장소에 인증서 있음 → 목록 선택 경로")
         return
@@ -920,9 +954,10 @@ def login_insure4(page, site_cfg, cert, pw):
     while n < (200 if told else 25):  # 약관 재동의가 뜨면 최대 5분 기다린다
         n += 1
         page.wait_for_timeout(1500)
-        if _work24_logged_in(page):
+        agree = "updateTrsmAgreYmdView" in page.url
+        if not agree and _work24_logged_in(page):
             return True
-        if not told and "updateTrsmAgreYmdView" in page.url:
+        if not told and agree:
             told = True
             print("▶ 이용약관 재동의 화면입니다. 내용을 읽고 창에서 직접 동의해 주세요(최대 5분 기다립니다).", flush=True)
     print("로그인 뒤 화면 안내:", page.evaluate("() => { const e = document.querySelector('.swal2-popup'); return e ? e.innerText.slice(0, 200) : '없음'; }"))
@@ -954,8 +989,9 @@ def _profile_pids(profile, procs):
     for pid, cmd in procs:
         if not cmd:
             continue
-        m = re.search(r'--user-data-dir=(?:"([^"]+)"|(\S+))', cmd)
-        if m and _norm_path(m.group(1) or m.group(2)) == want:
+        # 경로에 공백이 있으면 인자 전체가 따옴표로 묶이기도 한다("--user-data-dir=C:\\A B\\…")
+        m = re.search(r'"--user-data-dir=([^"]+)"|--user-data-dir=(?:"([^"]+)"|(\S+))', cmd)
+        if m and _norm_path(m.group(1) or m.group(2) or m.group(3)) == want:
             out.append(pid)
     return out
 
@@ -1017,22 +1053,34 @@ def _chrome_path():
             continue
         if os.path.isfile(path):
             return path
+    for env in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"):
+        path = os.path.join(os.environ.get(env) or "", "Google", "Chrome", "Application", "chrome.exe")
+        if os.environ.get(env) and os.path.isfile(path):
+            return path
     raise RuntimeError("크롬을 찾지 못했습니다. 크롬을 설치한 뒤 다시 눌러 주세요.")
 
 
 def _open_plain(p, profile, port, site):
     """크롬을 평소처럼 띄우고 붙은 뒤 (컨텍스트, 닫는 함수)를 돌려준다."""
     import subprocess
-    subprocess.Popen([_chrome_path(), "--user-data-dir=" + os.path.abspath(profile), "--remote-debugging-port=" + port,
+    if _port_alive(port):  # 우리가 띄우지 않은 창에 붙거나 그 창을 닫지 않는다
+        raise SystemExit("이 키의 창이 이미 열려 있거나 다른 프로그램이 같은 포트를 쓰고 있습니다. 그 창을 닫고 다시 눌러 주세요.")
+    proc = subprocess.Popen([_chrome_path(), "--user-data-dir=" + os.path.abspath(profile), "--remote-debugging-port=" + port,
                       "--no-first-run", "--no-default-browser-check", "--window-size=1400,1000"]
                      + (["--disable-features=LocalNetworkAccessChecks"] if site in LOCAL_DAEMON else []) + ["about:blank"])
-    for _ in range(40):
-        if _port_alive(port):
-            break
-        time.sleep(0.5)
-    else:
-        raise RuntimeError("크롬 창이 20초 안에 열리지 않았습니다.")
-    browser = p.chromium.connect_over_cdp("http://127.0.0.1:" + port)
+    try:
+        end = time.time() + 20
+        while not _port_alive(port):
+            if proc.poll() is not None or time.time() > end:
+                raise RuntimeError("크롬 창이 열리지 않았습니다.")
+            time.sleep(0.5)
+        if proc.poll() is not None:
+            raise RuntimeError("크롬 창이 바로 닫혔습니다.")
+        browser = p.chromium.connect_over_cdp("http://127.0.0.1:" + port)
+    except BaseException:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        raise
 
     def close():
         try:
@@ -1040,6 +1088,13 @@ def _open_plain(p, profile, port, site):
         except Exception:  # noqa: BLE001 — 사람이 먼저 창을 닫았다
             pass
     return browser.contexts[0], close
+
+
+def _hide(text, pw):
+    """오류 문장에서 비밀번호를 지운다. Playwright 는 입력에 실패하면 넣으려던 값을 오류에 적는다."""
+    for s in ({pw, repr(pw)[1:-1], json.dumps(pw)[1:-1], json.dumps(pw, ensure_ascii=False)[1:-1]} if pw else ()):
+        text = text.replace(s, "●●●")
+    return text
 
 
 def login(target, cert_idx, keep, dry=False, restart=False):
@@ -1074,7 +1129,7 @@ def login(target, cert_idx, keep, dry=False, restart=False):
             ok = SITES[site](page, site_cfg, cert, pw)
         except BaseException as e:  # noqa: BLE001 — 예외여도 창을 남기고 사유를 파일로 남긴다
             ok = False
-            msgs.append("예외: " + type(e).__name__ + " " + str(e)[:300])
+            msgs.append("예외: " + type(e).__name__ + " " + _hide(str(e), pw)[:300])
             try:
                 page.screenshot(path=logkeep.stamped(_logs(), "fail", tag, "png"))
             except Exception:  # noqa: BLE001

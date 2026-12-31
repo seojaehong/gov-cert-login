@@ -209,25 +209,28 @@ def _setup_save(form):
     secrets = form.pop("secrets", {}) or {}
     cert_cns = [c["cn"] for c in list_certs.certs()]
     pw = secrets.get("cert_pw") or ""
-    if not pw and not secret_store.has(form.get("cert_cn") or ""):
-        raise ValueError("인증서 비밀번호를 입력해 주세요.")
-    site_pws = {}  # 사이트별 인증서 CN → 비밀번호
+    pws = {form.get("cert_cn"): pw} if pw else {}  # 인증서 CN → 비밀번호. 같은 인증서는 비밀번호도 하나다
+    picked = {}
     for sid, f in (form.get("sites") or {}).items():
         cn = (f or {}).get("cert_cn")
-        if not cn or cn == form.get("cert_cn"):
+        if not cn:
             continue
+        picked[cn] = sid
         spw = (secrets.get("site_cert_pw") or {}).get(sid) or ""
-        if spw:
-            site_pws[cn] = spw
-        elif cn not in site_pws and not secret_store.has(cn):
+        if spw and pws.setdefault(cn, spw) != spw:
+            raise ValueError(f"같은 인증서에 서로 다른 비밀번호를 넣었습니다({accounts.SITE[sid][2]}). 하나로 맞춰 주세요.")
+    pw = pws.get(form.get("cert_cn")) or ""
+    if not pw and not secret_store.has(form.get("cert_cn") or ""):
+        raise ValueError("인증서 비밀번호를 입력해 주세요.")
+    for cn, sid in picked.items():
+        if cn not in pws and not secret_store.has(cn):
             raise ValueError(f"{accounts.SITE[sid][2]}에 쓸 인증서의 비밀번호를 입력해 주세요.")
     rrn = "".join(ch for ch in str(secrets.get("rrn") or "") if ch.isdigit())
     if secrets.get("rrn") and len(rrn) != 13:
         raise ValueError("주민등록번호는 13자리입니다.")
+    before = {k["id"]: k["cfg"]["cert_cn"] for k in accounts.keys()}
     aid = accounts.upsert(form, cert_cns)
-    if pw:
-        secret_store.put(form["cert_cn"], pw)
-    for cn, spw in site_pws.items():
+    for cn, spw in pws.items():
         secret_store.put(cn, spw)
     sec = {k["site"]: k["secret_id"] for k in accounts.keys() if k["acct"] == aid}
     if rrn and "comwel" in sec:
@@ -236,6 +239,9 @@ def _setup_save(form):
         secret_store.put("site:" + sec["nps"], secrets["sitepw"])
     _reload()
     _log(f"{form['label']} 계정 설정을 저장했습니다")
+    for k in accounts.keys():  # 열린 창은 바꾸기 전 인증서로 로그인돼 있다
+        if before.get(k["id"], k["cfg"]["cert_cn"]) != k["cfg"]["cert_cn"] and _alive(k["port"]):
+            _log(f"{_name(k['id'])} 창은 이전 인증서로 로그인돼 있습니다. 창을 닫고 키를 다시 눌러 주세요")
     return aid
 
 
