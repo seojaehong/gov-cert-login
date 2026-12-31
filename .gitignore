@@ -53,3 +53,6 @@
 !npm/test/
 !npm/test/installer.test.js
 !docs/HANDOFF_npm.md
+!app_link.py
+!docs/app_link.md
+!tests/test_app_link.py
