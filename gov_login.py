@@ -165,9 +165,9 @@ def _name_rank(texts, cn, others):
     def tight(s):
         return re.sub(r"\s+", "", s)
     want, head, others = tight(cn), tight(cn[:10]), [tight(o) for o in others]
-    longer = [o for o in others if o.startswith(want) and o != want]
+    longer = [o for o in others if want in o and o != want]
     whole = re.compile(r"\s*".join(map(re.escape, want)))
-    rank = 0
+    rank, differs = 0, False
     for text in texts:
         for line in re.split(r"[\t\r\n]+", text):
             s = tight(line)
@@ -176,16 +176,16 @@ def _name_rank(texts, cn, others):
                 rank = 3
             elif m:
                 # 글자가 바로 이어지거나(…0001 → …00012, …0001-2) 짧은 번호가 붙으면 더 긴 다른 이름이다
-                if any(o in s for o in longer) or re.match(r"[-_]?\w|\s+\d{1,3}(?!\d|[-./])", line[m.end():]):
+                if any(o in s for o in longer) or re.search(r"\w$", line[:m.start()]) or re.match(r"[-_]?\w|\s+\d{1,3}(?!\d|[-./])", line[m.end():]):
                     return 0
                 rank = max(rank, 2)
             elif head in s:
                 seen = s[s.index(head):].rstrip(".…")
                 if not want.startswith(seen):
-                    return 0
-                if not any(o.startswith(seen) for o in others if o != want):  # 보이는 만큼으로 다른 인증서와 갈린다
+                    differs = True
+                elif not any(o.startswith(seen) for o in others if o != want):  # 보이는 만큼으로 다른 인증서와 갈린다
                     rank = max(rank, 1)
-    return rank
+    return 0 if differs and rank < 2 else rank  # 전체 이름이 적혀 있으면 칸에 섞인 다른 표시는 보지 않는다
 
 
 def _cert_row(rows, cn):
@@ -813,7 +813,7 @@ def login_kosha(page, site_cfg, cert, pw):
     if len(b) != 10:
         raise ValueError("산업안전포털 사업자 로그인에는 사업자등록번호 10자리가 필요합니다.")
     pop = _kosha_open_cert_popup(page, b)
-    pop.on("dialog", lambda d: (print("인증서 창 알림:", d.message[:120]), d.accept()))
+    pop.on("dialog", lambda d: (print("인증서 창 알림:", _hide(d.message)[:120]), d.accept()))
     row = _cert_row(pop.locator("#kc_cert_list tr"), cert["cn"])
     if not row:  # 브라우저 저장소에 없으면 인증서 파일을 넣는다 → 「브라우저 저장소에 인증서가 등록되었습니다」
         pop.set_input_files("#fileInput", files_of(cert))
@@ -842,6 +842,19 @@ HOMETAX_HOME = "https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/in
 # 로그인된 첫 화면(index4)은 이 창에서 스크립트 오류로 cmErrorPage 로 튕긴다(261224 실측). 전자세금계산서 목록 화면은 정상이라 그리로 보낸다.
 HOMETAX_LIST = ("https://hometax.go.kr/websquare/websquare.html?w2xPath=/ui/pp/index_pp.xml"
                 "&tmIdx=46&tm2lIdx=4609050000&tm3lIdx=4609050100")
+
+
+def _hometax_row(fr, cn):
+    """인증서 창 목록에서 이 CN 의 링크(없으면 None). 칸 글자는 잘려 있고 전체 CN 은 링크의 aria-label(「<CN> 선택됨」)에 있다(261224 실측).
+    이름이 똑같은 행을 먼저 찾고, 없으면 그 이름으로 시작하는 행을 쓴다."""
+    want = re.sub(r"\s+", "", cn)
+    links = fr.locator("#dataTable tbody tr a[aria-label]")
+    names = [re.sub(r"\s+", "", links.nth(i).get_attribute("aria-label") or "") for i in range(links.count())]
+    for same in (lambda s: s in (want, want + "선택됨"), lambda s: s.startswith(want)):
+        for i, s in enumerate(names):
+            if same(s):
+                return links.nth(i)
+    return None
 
 
 def _hometax_logged_in(page):
@@ -893,8 +906,7 @@ def login_hometax(page, site_cfg, cert, pw):
     row = None
     for n in range(14):  # 창이 뜨면 하드디스크 목록을 스스로 읽는다. 이때 「하드디스크」를 누르면 드라이브 선택으로 바뀌어 목록이 지워진다
         page.wait_for_timeout(1000)
-        # 칸 글자는 잘려 있고 전체 CN 은 링크의 aria-label(「<CN> 선택됨」)에 있다(261224 실측)
-        row = _cert_row(fr.locator("#dataTable tbody tr a[aria-label]"), cert["cn"])
+        row = _hometax_row(fr, cert["cn"])
         if row:
             break
         if n == 7:  # 다른 저장 위치로 열렸을 때만 드라이브를 직접 고른다
@@ -1129,7 +1141,7 @@ def login(target, cert_idx, keep, dry=False, restart=False):
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             msgs = []
             # 「키보드보안 설치·적용」 권유 확인창은 취소(설치·다운로드로 빠지지 않게), 나머지는 확인
-            page.on("dialog", lambda d: (msgs.append(d.message[:200]),
+            page.on("dialog", lambda d: (msgs.append(_hide(d.message)[:200]),
                                          d.dismiss() if (d.type == "confirm" and "키보드보안" in d.message) else d.accept()))
             try:
                 ok = SITES[site](page, site_cfg, cert, pw)
@@ -1143,7 +1155,8 @@ def login(target, cert_idx, keep, dry=False, restart=False):
             pw = None
             with open(os.path.join(_logs(), f"last_{tag}.txt"), "w", encoding="utf-8") as f:
                 f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("로그인 성공" if ok else "로그인 실패") + " | " + _hide(" / ".join(msgs[-4:])) + "\n")
-            print("로그인 성공" if ok else "로그인 실패", "| 알림:", msgs[-3:])
+            print("로그인 성공" if ok else "로그인 실패", "| 알림:", " / ".join(msgs[-3:]) or "없음")
+            secret_store.USED.clear()  # 비밀값을 쓸 일이 끝났다 — 창을 열어 두는 동안 들고 있지 않는다
             if keep:  # 실패해도 창을 남겨 사용자가 직접 마무리할 수 있게
                 print("브라우저를 열어 둡니다. 끝내려면 창을 닫으세요.")
                 closed = []

@@ -80,6 +80,8 @@ def page(pw):
     (["<td>가상법인 달별빛 인...</td>", f"<td>{B} [유효]</td>"], 1),   # 전체 이름이 보이는 쪽이 먼저
     ([f"<td title='{B}'>가상...</td>"], 0),                          # 10글자보다 짧게 잘렸다
     ([f"<td><a aria-label='{B}9 선택됨'>가상법인…</a></td>", f"<td><a aria-label='{B} 선택됨'>가상법인…</a></td>"], 1),
+    ([f"<td title='동{B}'>동가상…</td>", f"<td title='{B}'>가상…</td>"], 1),   # 앞에 글자가 붙은 다른 이름
+    ([f"<td title='{B}'>가상법인 달별빛 인… (만료예정)</td>"], 0),       # 칸에 표시가 섞여도 속성의 전체 이름을 본다
 ])
 def test_cert_row_picks_only_this_cert(page, rows, want, monkeypatch):
     monkeypatch.setattr(gov_login, "certs", lambda: [{"cn": c} for c in (B, "전혀 다른 이름", *([B + " 별관"] if "별관" in str(rows) else []))])
@@ -130,8 +132,15 @@ def test_cut_name_shared_by_two_certs_is_not_picked(page, monkeypatch):
     assert gov_login._cert_row(page.locator("tr"), B) is None
     # 홈택스 — 칸은 잘려 있고 전체 이름은 링크에 있다
     page.set_content("<table>" + "".join(f"<tr><td><a aria-label='{c} 선택됨'>가상법인 달별빛 인...</a></td></tr>" for c in (A, B)) + "</table>")
-    for rows in (page.locator("tr a[aria-label]"), page.locator("tr")):
-        assert B in gov_login._cert_row(rows, B).evaluate("e => e.outerHTML")
+    assert B in gov_login._cert_row(page.locator("tr"), B).evaluate("e => e.outerHTML")
+
+
+@pytest.mark.parametrize("names, want", [((A, B), 1), (("동" + B, B), 1), (("(주) " + B, B), 1), ((B + "9", B), 1), ((B + "9",), 0), ((A,), None)])
+def test_hometax_row_reads_the_full_name(page, names, want):
+    page.set_content("<table id=dataTable><tbody>" + "".join(
+        f"<tr><td><a id=a{i} aria-label='{c} 선택됨'>가상 표시… [NPKI]</a></td></tr>" for i, c in enumerate(names)) + "</tbody></table>")
+    row = gov_login._hometax_row(page, B)
+    assert (row and row.get_attribute("id")) == (None if want is None else f"a{want}")
 
 
 def test_used_secrets_never_reach_the_log(env, capsys, monkeypatch):  # noqa: F811
