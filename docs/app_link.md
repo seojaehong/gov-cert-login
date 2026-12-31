@@ -57,7 +57,8 @@
 | 결과 | `restart: false` | `restart: true` |
 |---|---|---|
 | `port_taken` | 그대로 답함 | 그대로 답함 |
-| 진행 중(`done` 뒤 30초 포함, 이때 `restart: true` 는 다시 로그인) | 그대로 답함 | 그대로 답함. 두 번 띄우지 않는다 |
+| 진행 중 | 그대로 답함 | 그대로 답함. 두 번 띄우지 않는다 |
+| `done` 뒤 30초 안이라 `starting` | 그대로 답함 | 창을 닫고 다시 로그인 → `starting` |
 | `ready` | 그대로 답함 | 창을 닫고 다시 로그인 → `starting` |
 | 창이 `ours` 인 나머지 | `signed_out` 으로 답함. 창을 건드리지 않는다 | 창을 닫고 다시 로그인 → `starting` |
 | 창이 `free` 인 나머지 | 로그인을 시작 → `starting` | 로그인을 시작 → `starting` |
