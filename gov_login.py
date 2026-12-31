@@ -254,15 +254,21 @@ class _Progress:
     def mark(self, state: str, *, first: bool = False) -> None:
         if not self.target or self.finished:
             return
-        self.finished = state in ("done", "failed")
         try:
-            # The parent publishes the spawned PID under this same lock.
-            if first:
-                with app_link.account_lock(self.target):
-                    app_link.write_progress(self.target, state)
-            else:
+            with app_link.account_lock(self.target, timeout=15 if first else 4):
+                deps = app_link.RealDeps()
+                record = deps.progress(self.target) or {}
+                if record.get("pid") != os.getpid():
+                    if not first:
+                        return
+                    if app_link.progress_status(record, deps) in app_link.ACTIVE:
+                        self.target = None
+                        raise SystemExit("이미 로그인하는 중입니다")
                 app_link.write_progress(self.target, state, self.reason if state == "failed" else None)
+                self.finished = state in ("done", "failed")
         except Exception:
+            if first:
+                self.target = None
             print("Cannot write login progress", file=sys.stderr)
 
 
@@ -1136,11 +1142,16 @@ def _open_plain(p, profile, port, site):
     return ctx, close
 
 
-def _hide(text):
+_numbers: set[str] = set()
+
+
+def _hide(text: str) -> str:
     """이번 실행에서 꺼내 쓴 비밀값을 글에서 지운다. Playwright 는 입력에 실패하면 넣으려던 값을 오류에 적고, 사이트 알림이 되풀이할 수도 있다."""
     for v in secret_store.USED:
         for s in {v, repr(v)[1:-1], json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]}:
             text = text.replace(s, "●●●")
+    for number in sorted(_numbers, key=len, reverse=True):
+        text = re.sub("-?".join(number), "●●●", text)
     return text
 
 
@@ -1151,16 +1162,22 @@ def print(*args, **kw):  # noqa: A001 — 이 파일의 모든 출력은 실행 
 def login(target: str, cert_idx: int | None, keep: bool, dry: bool = False, restart: bool = False) -> bool:
     progress = _Progress(None if dry else target)
     token = _progress.set(progress)
+    ok = False
     try:
         progress.mark("starting", first=True)
-        return _login(target, cert_idx, keep, dry, restart, progress)
+        ok = _login(target, cert_idx, keep, dry, restart, progress)
+        return ok
     finally:
-        progress.mark("failed")
+        _numbers.clear()
+        progress.mark("done" if ok else "failed")
         _progress.reset(token)
 
 
 def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bool, progress: _Progress) -> bool:
     site, site_cfg, profile, port, tag = _resolve(target)
+    for field in ("mng_no", "bizno"):
+        if digits := accounts._digits(site_cfg.get(field)):
+            _numbers.add(digits)
     progress.reason = "no_certificate"
     cert = _pick_cert(site_cfg, cert_idx)
     progress.reason = "no_password"
@@ -1205,13 +1222,15 @@ def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bo
                     pass
             pw = None
             expires = cert.get("not_after") or "?"
-            if not ok and expires != "?" and expires < datetime.now(timezone.utc).date().isoformat():
+            if (not ok and progress.reason == "login_failed" and expires != "?"
+                    and expires < datetime.now(timezone.utc).date().isoformat()):
                 progress.reason = "no_certificate"
             progress.mark("done" if ok else "failed")
             with open(os.path.join(_logs(), f"last_{tag}.txt"), "w", encoding="utf-8") as f:
                 f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("로그인 성공" if ok else "로그인 실패") + " | " + _hide(" / ".join(msgs[-4:])) + "\n")
             print("로그인 성공" if ok else "로그인 실패", "| 알림:", " / ".join(msgs[-3:]) or "없음")
             secret_store.USED.clear()  # 창을 열어 두는 동안 들고 있지 않는다. 뒤늦은 사이트 알림은 가릴 수 없으니 적지 않는다
+            _numbers.clear()
             if keep:  # 실패해도 창을 남겨 사용자가 직접 마무리할 수 있게
                 print("브라우저를 열어 둡니다. 끝내려면 창을 닫으세요.")
                 closed = []

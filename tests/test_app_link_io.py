@@ -1,6 +1,7 @@
-"""Offline integration tests. No real accounts, browser or insurance sites."""
+"""Offline integration tests with temporary accounts and an isolated Chrome profile."""
 from __future__ import annotations
 
+import asyncio
 import http.client as http_client
 import json
 import os
@@ -11,9 +12,10 @@ import threading
 import time
 from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import MagicMock, Mock
+from unittest.mock import DEFAULT, MagicMock, Mock
 
 import pytest
+from playwright.sync_api import sync_playwright
 
 import accounts
 import app_link as link
@@ -22,7 +24,7 @@ import login_state
 import native_host
 
 KID = "a1:nps"
-KEY = dict(id=KID, port=12345, profile=r"C:\Fake Profile")
+KEY = dict(id=KID, site="nps", cfg={}, port=12345, profile=r"C:\Fake Profile")
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -168,6 +170,7 @@ def test_window_requires_same_pid_and_profile(monkeypatch: pytest.MonkeyPatch) -
     http.assert_not_called()
     listener.return_value = 45
     assert deps.window(KEY) == "other"
+    assert http.call_args.kwargs["timeout"] == 4
     procs.assert_not_called()
     response.read.return_value = b'{"webSocketDebuggerUrl":"ws://127.0.0.1:12345/devtools/browser/x"}'
     assert deps.window(KEY) == "other"
@@ -177,25 +180,110 @@ def test_window_requires_same_pid_and_profile(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_check_uses_page_rule_and_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    pw, page = MagicMock(), MagicMock()
-    browser = pw.chromium.connect_over_cdp.return_value
-    browser.contexts = [Mock(pages=[page])]
-    page.url = "https://example.invalid/"
-    page.frames = [Mock(evaluate=Mock(return_value="로그아웃"))]
-    monkeypatch.setattr(login_state, "sync_playwright", lambda: nullcontext(pw))
+    subprocess.run([sys.executable, "-c", "import app_link, sys; assert 'playwright' not in sys.modules"],
+                   cwd=ROOT, check=True)
+    assert link._site_url("nps", "https://nps.or.kr/")
+    assert link._site_url("nps", "http://edi.NPS.or.kr:8080/")
+    for url in ("https://badnps.or.kr", "https://nps.or.kr.example.org", "https://nps.or.kr@other.org",
+                "file://nps.or.kr", "https://nhis.or.kr"):
+        assert not link._site_url("nps", url)
+    listener = Mock(return_value=44)
+    monkeypatch.setattr(link, "_listener", listener)
+    monkeypatch.setattr(link, "_window", lambda *_: "ours")
+    monkeypatch.setattr(link, "_logged_in", lambda *_: True)
     deps = link.RealDeps()
+    assert deps.window(KEY) == "ours"
     assert deps.logged_in(KEY)
-    page.url += login_state.INSURE4_AGREE
+
+    def changed_owner(key: dict, end: float) -> bool:
+        listener.return_value = 45
+        return True
+
+    monkeypatch.setattr(link, "_logged_in", changed_owner)
     assert not deps.logged_in(KEY)
-    browser.close.assert_not_called()
+    listener.return_value = 44
     gate = threading.Event()
-    monkeypatch.setattr(link, "_logged_in", lambda _: gate.wait(2))
+    monkeypatch.setattr(link, "_logged_in", lambda *_: gate.wait(2))
     deps.deadline = time.monotonic() + 0.05
     try:
         assert not deps.logged_in(KEY)
         assert time.monotonic() < deps.deadline + 1
     finally:
         gate.set()
+
+
+def test_websocket_frames() -> None:
+    async def receive(data: bytes) -> dict:
+        reader = asyncio.StreamReader()
+        reader.feed_data(data)
+        reader.feed_eof()
+        return await link._message(reader, writer)
+
+    writer = Mock()
+    assert asyncio.run(receive(b'\x01\x05{"a":\x89\x01x\x80\x021}')) == {"a": 1}
+    pong = writer.write.call_args.args[0]
+    assert pong[:2] == b"\x8a\x81" and pong[2] ^ pong[6] == ord("x")
+    with pytest.raises(ConnectionError):
+        asyncio.run(receive(b"\x88\x00"))
+    with pytest.raises(ValueError, match="too large"):
+        asyncio.run(receive(b"\x01\x01x\x80\x7f" + link._MAX_RESPONSE.to_bytes(8, "big")))
+
+
+def test_local_chrome_frames_hint_and_blocked_tabs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = tmp_path / "chrome"
+    local = "http://127.0.0.1/"
+    with sync_playwright() as pw, pw.chromium.launch_persistent_context(
+        profile, channel="chrome", headless=True, args=["--remote-debugging-port=0"]
+    ) as ctx:
+        port = int((profile / "DevToolsActivePort").read_text().splitlines()[0])
+        key = dict(site="comwel", port=port, cfg={}, profile=str(profile))
+        deps = link.RealDeps()
+        monkeypatch.setattr(link, "_chrome_procs", lambda pid: [(pid, f'chrome.exe "--user-data-dir={profile}"')])
+        assert deps.window(key) == "ours"
+        page = ctx.pages[0]
+        ctx.route("**/*", lambda route: route.fulfill(content_type="text/html", body="<body></body>"))
+        page.goto(local + "good")
+        page.set_content("""
+            <div id="mf_wfm_header_txt_memberName">가상 계정</div>
+            <iframe srcdoc="<body><script>Object.defineProperty(document.body,
+                'innerText', {get() {throw Error()}})</script>"></iframe>
+            <iframe srcdoc="로그아웃"></iframe>""")
+
+        def check() -> bool:
+            deps.deadline = time.monotonic() + 2
+            return deps.logged_in(key)
+
+        assert not check()
+        monkeypatch.setattr(link, "_site_url", lambda site, url: url.startswith(local))
+        assert check()
+        key["cfg"]["account_hint"] = "로그아웃"
+        assert not check()
+        key["cfg"]["account_hint"] = "^가상"
+        assert check()
+        page.locator("div").evaluate("e => e.hidden = true")
+        assert not check()
+        page.locator("div").evaluate("e => e.hidden = false")
+        page.evaluate("path => history.pushState(null, '', path)", login_state.INSURE4_AGREE)
+        assert not check()
+        page.evaluate("history.back()")
+        page.wait_for_url(local + "good")
+        dialog_page = ctx.new_page()
+        dialog_page.goto(local + "dialog")
+        with dialog_page.expect_event("dialog") as opened:
+            dialog_page.evaluate("() => {setTimeout(() => alert('test'), 0)}")
+        try:
+            stuck = ctx.new_page()
+            stuck.goto(local + "stuck")
+            with stuck.expect_event("console", predicate=lambda msg: msg.text == "busy") as started:
+                stuck.evaluate("""() => {setTimeout(() => {
+                    console.log('busy');
+                    const end = performance.now() + 4000;
+                    while (performance.now() < end) {}
+                }, 0)}""")
+            assert started.value.text == "busy"
+            assert check()
+        finally:
+            opened.value.dismiss()
 
 
 @pytest.fixture
@@ -210,8 +298,10 @@ def fake_login(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, list[tuple]]
     monkeypatch.setattr(gov, "_secret", lambda _: "password")
     monkeypatch.setattr(gov.time, "sleep", lambda _: None)
     events = []
+    write = link.write_progress
 
     def record(kid: str, state: str, reason: str | None = None) -> None:
+        write(kid, state, reason)
         events.append((kid, state, reason, os.getpid()))
 
     monkeypatch.setattr(link, "write_progress", record)
@@ -247,6 +337,7 @@ def test_manual_steps(fake_login: tuple[MagicMock, list], kind: str, monkeypatch
 @pytest.mark.parametrize("expiry,ok,reason", [
     ("2000-01-01", False, "no_certificate"), ("2000-01-01", True, None),
     ("?", False, "login_failed"), ("?", TimeoutError("private"), "timeout"),
+    ("2000-01-01", TimeoutError("private"), "timeout"),
 ])
 def test_finish(fake_login: tuple[MagicMock, list], monkeypatch: pytest.MonkeyPatch,
                 expiry: str, ok: bool | Exception, reason: str | None) -> None:
@@ -289,3 +380,78 @@ def test_dry_and_unwritable(fake_login: tuple[MagicMock, list], monkeypatch: pyt
     assert not events
     monkeypatch.setattr(link, "write_progress", Mock(side_effect=OSError("private")))
     assert gov.login(KID, None, False)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("state", ["starting", "waiting_user"])
+def test_existing_login_untouched(monkeypatch: pytest.MonkeyPatch, restart: bool, state: str) -> None:
+    link.write_progress(KID, state, pid=os.getppid())
+    original = link._path(KID).read_bytes()
+    login = Mock(return_value=True)
+    monkeypatch.setattr(gov, "_login", login)
+    with pytest.raises(SystemExit, match="이미 로그인하는 중입니다"):
+        gov.login(KID, None, False, restart=restart)
+    login.assert_not_called()
+    assert gov.login(KID, None, False, dry=True)
+    assert link._path(KID).read_bytes() == original
+
+
+def test_handoff_and_late_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    deps = link.RealDeps()
+    link.write_progress(KID, "starting", pid=os.getpid())
+    first = gov._Progress(KID)
+    first.mark("starting", first=True)
+    first.mark("waiting_user")
+    assert deps.progress(KID)["state"] == "waiting_user"
+    link.write_progress(KID, "starting", pid=os.getppid())
+    original = link._path(KID).read_bytes()
+    for state in ("waiting_user", "starting", "done", "failed"):
+        first.mark(state)
+        assert link._path(KID).read_bytes() == original
+    monkeypatch.setattr(link.RealDeps, "now", staticmethod(lambda: time.time() + 241))
+    gov._Progress(KID).mark("starting", first=True)
+    assert deps.progress(KID)["pid"] == os.getpid()
+
+
+def test_first_lock_timeout_skips_all_records(fake_login: tuple[MagicMock, list],
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = Mock(side_effect=TimeoutError)
+    monkeypatch.setattr(link, "account_lock", lock)
+    monkeypatch.setitem(gov.SITES, "nps", lambda *_: True)
+    assert gov.login(KID, None, False)
+    lock.assert_called_once_with(KID, timeout=15)
+    assert not fake_login[1]
+
+
+def test_retry_permission_and_final_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    deps = link.RealDeps()
+    progress = gov._Progress(KID)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", Mock(wraps=os.replace, side_effect=[PermissionError(), PermissionError(), DEFAULT]))
+        progress.mark("starting", first=True)
+        assert os.replace.call_count == 3
+        path = link._path(KID)
+        patch.setattr(Path, "read_text", Mock(wraps=path.read_text, side_effect=[PermissionError(), DEFAULT]))
+        assert deps.progress(KID)["state"] == "starting"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", Mock(side_effect=PermissionError))
+        progress.mark("done")
+        assert not progress.finished
+    progress.mark("done")
+    assert progress.finished and deps.progress(KID)["state"] == "done"
+
+
+def test_hide_numbers_in_dialog_log(fake_login: tuple[MagicMock, list], monkeypatch: pytest.MonkeyPatch,
+                                    capsys: pytest.CaptureFixture) -> None:
+    cfg = dict(mng_no="12345678901", bizno="987-65-43210")
+    monkeypatch.setattr(gov, "_resolve", lambda _: ("nps", cfg, "p", "1", "tag"))
+    text = "123-45-67890-1 12345678901 987-65-43210 9876543210"
+    page, _ = fake_login
+    page.on.side_effect = lambda _, cb: cb(Mock(message=text))
+    monkeypatch.setitem(gov.SITES, "nps", Mock(side_effect=RuntimeError(text)))
+    assert not gov.login(KID, None, True)
+    log = (Path(accounts.LOGS) / "last_tag.txt").read_text(encoding="utf-8")
+    for output in (log, capsys.readouterr().out):
+        assert "●●●" in output
+        assert all(number not in output for number in text.split())
+    assert gov._hide(text) == text

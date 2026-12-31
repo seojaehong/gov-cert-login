@@ -1,6 +1,10 @@
 """One local UTF-8 JSON request per process. See docs/app_link.md."""
 from __future__ import annotations
 
+import asyncio
+import base64
+import hashlib
+import http.client
 import json
 import math
 import os
@@ -8,12 +12,14 @@ import re
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 import accounts
 import native_host
+from login_state import logged_in
 
 LIMIT = 64 * 1024
 ACTIVE = {"starting": 240, "waiting_user": 300}
@@ -61,6 +67,15 @@ def _failure(reason: str) -> dict:
     return {"v": 1, "state": "failed", "reason": reason}
 
 
+def progress_status(record: dict, deps: RealDeps) -> str | None:
+    state = record.get("state")
+    if state not in ACTIVE:
+        return None
+    if not deps.running(record["pid"]):
+        return "login_failed"
+    return state if deps.now() - record["since"] <= ACTIVE[state] else "timeout"
+
+
 def _answer(raw: bytes, deps: RealDeps) -> dict:
     req = _parse(raw)
     if req is None:
@@ -92,17 +107,20 @@ def _answer(raw: bytes, deps: RealDeps) -> dict:
 
     kid = key["id"]
     opening = req["do"] == "open"
-    with deps.lock(kid) if opening else nullcontext():
+    with ExitStack() as stack:
+        if opening:
+            try:
+                stack.enter_context(deps.lock(kid))
+            except TimeoutError:
+                return reply("starting")
         window = deps.window(key)
         if window == "other":
             return reply("failed", reason="port_taken", window=False)
         ours = window == "ours"
         record = deps.progress(kid) or {}
-        state = record.get("state")
-        if state in ACTIVE:
-            alive = deps.running(record["pid"])
-            if alive and deps.now() - record["since"] <= ACTIVE[state]:
-                return reply(state)
+        status = progress_status(record, deps)
+        if status in ACTIVE:
+            return reply(status)
         if opening and (not ours or req["restart"]):
             try:
                 deps.spawn(kid, ours)
@@ -112,11 +130,11 @@ def _answer(raw: bytes, deps: RealDeps) -> dict:
         if ours and deps.logged_in(key):
             return reply("ready", port=key["port"])
         if not opening:
-            if state == "failed":
+            if record.get("state") == "failed":
                 reason = record.get("reason")
                 return reply("failed", reason=reason if reason in REASONS else "login_failed", window=ours)
-            if state in ACTIVE:
-                return reply("failed", reason="timeout" if alive else "login_failed", window=ours)
+            if status:
+                return reply("failed", reason=status, window=ours)
         return reply("signed_out" if ours else "closed")
 
 
@@ -128,14 +146,12 @@ def answer(raw: bytes, deps: RealDeps) -> dict:
 
 
 def _path(key_id: str) -> Path:
-    import hashlib
     name = hashlib.sha256(key_id.encode("utf-8")).hexdigest()
     return Path(accounts.HOME) / "link" / f"{name}.json"
 
 
 @contextmanager
 def account_lock(key_id: str, timeout: float = 4) -> Iterator[None]:
-    import hashlib
     import win32event
     name = hashlib.sha256(str(_path(key_id)).casefold().encode("utf-8")).hexdigest()
     mutex = win32event.CreateMutex(None, False, f"Global\\GovLogin-{name}")
@@ -151,6 +167,15 @@ def account_lock(key_id: str, timeout: float = 4) -> Iterator[None]:
         mutex.Close()
 
 
+def _retry_permission(call: Callable[[], T]) -> T:
+    for delay in (0.02, 0.05, 0.1, 0.2):
+        try:
+            return call()
+        except PermissionError:
+            time.sleep(delay)
+    return call()
+
+
 def write_progress(key_id: str, state: str, reason: str | None = None, pid: int | None = None) -> None:
     import tempfile
     valid_reason = reason in REASONS if state == "failed" else reason is None
@@ -163,13 +188,13 @@ def write_progress(key_id: str, state: str, reason: str | None = None, pid: int 
     try:
         with tmp:
             json.dump(record, tmp)
-        os.replace(tmp.name, path)
+        _retry_permission(lambda: os.replace(tmp.name, path))
     finally:
         Path(tmp.name).unlink(missing_ok=True)
 
 
 def _bounded(call: Callable[[], T], seconds: float, fallback: T) -> T:
-    # WMI and frame.evaluate have no reliable per-call timeout.
+    # Bound the whole operation, including WMI and socket I/O.
     import threading
     from concurrent.futures import Future
     if seconds <= 0:
@@ -241,8 +266,7 @@ def _listener(port: int) -> int | None:
 
 def _window(key: dict, pid: int) -> str:
     port = key["port"]
-    import http.client
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.5)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
     try:
         conn.request("GET", "/json/version")
         response = conn.getresponse()
@@ -262,12 +286,136 @@ def _window(key: dict, pid: int) -> str:
         pythoncom.CoUninitialize()
 
 
-def _logged_in(key: dict) -> bool:
-    import login_state
-    with login_state.sync_playwright() as pw:
-        browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{key['port']}", timeout=1500)
-        return any(login_state.page_logged_in(page) for ctx in browser.contexts
-                   for page in ctx.pages if page.url.startswith("http"))
+_MAX_RESPONSE = 1024 * 1024
+_FRAME = """(() => {
+    const e = self === top && document.getElementById('mf_wfm_header_txt_memberName');
+    return [document.body ? document.body.innerText.slice(0, 6000) : '',
+            e && e.offsetParent ? e.innerText.trim() : ''];
+})()"""
+
+
+def _site_url(site: str, url: str) -> bool:
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    domain = f"{site}.or.kr"
+    return parts.scheme in ("http", "https") and (host == domain or host.endswith("." + domain))
+
+
+def _send(writer: asyncio.StreamWriter, data: bytes, opcode: int = 1) -> None:
+    mask = os.urandom(4)
+    size = len(data)
+    length = bytes([128 | size]) if size < 126 else b"\xfe" + size.to_bytes(2, "big")
+    writer.write(bytes([128 | opcode]) + length + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+
+async def _message(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> dict:
+    data = bytearray()
+    opcode = 1
+    while True:
+        a, b = await reader.readexactly(2)
+        kind = a & 15
+        if a & 0x70 or b & 128 or (kind >= 8 and (a < 128 or b > 125)):
+            raise ValueError("Invalid WebSocket frame")
+        if kind == 8:
+            raise ConnectionError("WebSocket closed")
+        if kind in (9, 10):
+            payload = await reader.readexactly(b)
+            if kind == 9:
+                _send(writer, payload, 10)
+            continue
+        if kind != opcode:
+            raise ValueError("Unexpected WebSocket opcode")
+        size = b if b < 126 else int.from_bytes(await reader.readexactly(2 if b == 126 else 8), "big")
+        if len(data) + size > _MAX_RESPONSE:
+            raise ValueError("CDP response too large")
+        data.extend(await reader.readexactly(size))
+        if a & 128:
+            return json.loads(data)
+        opcode = 0
+
+
+async def _page(port: int, target: dict, hint: str) -> bool:
+    # Use only the verified loopback port, never an address supplied by a tab.
+    path = f"/devtools/page/{target['id']}"
+    if not re.fullmatch(r"/devtools/page/[a-zA-Z0-9-]+", path):
+        return False
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        key = base64.b64encode(os.urandom(16)).decode()
+        writer.write((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                      "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        status = await reader.readline()
+        headers = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
+        digest = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+        accept = next((h.partition(b":")[2].strip() for h in headers
+                       if h.lower().startswith(b"sec-websocket-accept:")), None)
+        if not status.startswith(b"HTTP/1.1 101 ") or accept != base64.b64encode(digest):
+            return False
+
+        _send(writer, b'{"id":1,"method":"Page.enable"}')
+        _send(writer, b'{"id":2,"method":"Runtime.enable"}')
+        pending: set[int] = set()
+        enabled = marked = False
+        matched = not hint
+        while not enabled or pending:
+            msg = await _message(reader, writer)
+            if msg.get("method") == "Page.javascriptDialogOpening":
+                return False
+            if msg.get("method") == "Runtime.executionContextCreated":
+                ctx = msg["params"]["context"]
+                if ctx.get("auxData", {}).get("isDefault"):
+                    seq = ctx["id"] + 2
+                    pending.add(seq)
+                    params = dict(expression=_FRAME, contextId=ctx["id"], returnByValue=True)
+                    _send(writer, json.dumps(dict(id=seq, method="Runtime.evaluate", params=params)).encode())
+            elif msg.get("id") == 2:
+                enabled = True
+            elif msg.get("id") in pending:
+                pending.remove(msg["id"])
+                value = msg.get("result", {}).get("result", {}).get("value")
+                if isinstance(value, list) and len(value) == 2:
+                    text, member = value
+                    marked |= logged_in(target["url"], text)
+                    if member and hint and re.search(hint, member):
+                        matched = True
+                    if marked and matched:
+                        return True
+        return False
+    finally:
+        writer.close()
+
+
+async def _pages(port: int, targets: list[dict], hint: str, end: float) -> bool:
+    tasks = [asyncio.create_task(_page(port, target, hint)) for target in targets]
+    try:
+        for result in asyncio.as_completed(tasks, timeout=max(0, end - time.monotonic())):
+            try:
+                if await result:
+                    return True
+            except (OSError, ValueError, KeyError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+                continue  # A closed or unresponsive tab says nothing about the others.
+        return False
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _logged_in(key: dict, end: float) -> bool:
+    port, site = key["port"], key["site"]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=min(1.5, end - time.monotonic()))
+    try:
+        conn.request("GET", "/json/list")
+        response = conn.getresponse()
+        raw = response.read(_MAX_RESPONSE + 1)
+        if response.status != 200 or len(raw) > _MAX_RESPONSE:
+            return False
+        targets = [t for t in json.loads(raw) if t.get("type") == "page" and _site_url(site, t["url"])]
+    finally:
+        conn.close()
+    hint = key["cfg"].get("account_hint") if site == "comwel" else ""
+    return bool(targets) and asyncio.run(_pages(port, targets, hint or "", end))
 
 
 class RealDeps:
@@ -277,33 +425,44 @@ class RealDeps:
     def __init__(self, *, single_request: bool = False) -> None:
         self.deadline = None if single_request else time.monotonic() + 4.1
         self._since: dict[int, float] = {}
+        self._owners: dict[int, int] = {}
 
     def _remaining(self) -> float:
         if self.deadline is None:
             import win32api
             import win32process
             created = win32process.GetProcessTimes(win32api.GetCurrentProcess())["CreationTime"]
-            self.deadline = time.monotonic() + 4.6 - (time.time() - created.timestamp())
+            self.deadline = time.monotonic() + 10 - (time.time() - created.timestamp())
         return self.deadline - time.monotonic()
 
     def lock(self, key_id: str) -> AbstractContextManager[None]:
         return account_lock(key_id, self._remaining())
 
     def window(self, key: dict) -> str:
+        self._owners.pop(key["port"], None)
         try:
             pid = _listener(key["port"])
         except OSError:
             return "other"
         if pid is None:
             return "free"
-        return _bounded(lambda: _window(key, pid), min(2.5, self._remaining()), "other")
+        kind = _bounded(lambda: _window(key, pid), min(6, self._remaining()), "other")  # 넘기면 port_taken 이 되니 넉넉히
+        if kind == "ours":
+            self._owners[key["port"]] = pid
+        return kind
 
     def logged_in(self, key: dict) -> bool:
-        return _bounded(lambda: _logged_in(key), self._remaining(), False)
+        port = key["port"]
+        pid = self._owners.get(port)
+        if pid is None:
+            return False
+        limit = min(3.5, self._remaining())  # 멈춘 창은 여기까지만 기다린다
+        end = time.monotonic() + limit
+        return _bounded(lambda: _logged_in(key, end) and _listener(port) == pid, limit, False)
 
     def progress(self, key_id: str) -> dict | None:
         try:
-            record = json.loads(_path(key_id).read_text(encoding="utf-8"))
+            record = json.loads(_retry_permission(lambda: _path(key_id).read_text(encoding="utf-8")))
             pid, since = record["pid"], record["since"]
             if type(pid) is not int or not 0 < pid <= 0xffffffff or not math.isfinite(since):
                 return None
