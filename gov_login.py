@@ -17,10 +17,17 @@ import os
 import re
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime, timezone
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
 import accounts
+import app_link
+from app_link import _chrome_procs, _profile_pids
 import login_state
 import logkeep
 import secret_store
@@ -238,12 +245,64 @@ def _keypad_only(page, sel):
     return page.evaluate("s => { const e = document.querySelector(s); return !!e && (e.readOnly || e.disabled); }", sel)
 
 
+class _Progress:
+    def __init__(self, target: str | None) -> None:
+        self.target = target
+        self.reason = "login_failed"
+        self.finished = False
+
+    def mark(self, state: str, *, first: bool = False) -> None:
+        if not self.target or self.finished:
+            return
+        try:
+            with app_link.account_lock(self.target, timeout=15):
+                deps = app_link.RealDeps()
+                record = deps.progress(self.target) or {}
+                # 가상환경의 python.exe 는 진짜 파이썬을 자식으로 띄워, 띄운 쪽이 적은 pid 가 우리 부모다
+                handed = first and record.get("state") == "starting" and record.get("pid") == os.getppid()
+                if record.get("pid") != os.getpid() and not handed:
+                    if not first:
+                        return
+                    if app_link.progress_status(record, deps) in app_link.ACTIVE:
+                        self.target = None
+                        raise SystemExit("이미 로그인하는 중입니다")
+                app_link.write_progress(self.target, state, self.reason if state == "failed" else None)
+                self.finished = state in ("done", "failed")
+        except Exception:
+            if first:
+                self.target = None
+            print("Cannot write login progress", file=sys.stderr)
+
+
+_progress: ContextVar[_Progress | None] = ContextVar("progress", default=None)
+
+
+@contextmanager
+def _waiting_user(manual: bool = True) -> Iterator[None]:
+    progress = _progress.get() if manual else None
+    if progress:
+        progress.mark("waiting_user")
+    try:
+        yield
+    finally:
+        if progress:
+            progress.mark("starting")
+
+
+def _failure_reason(reason: str) -> None:
+    progress = _progress.get()
+    if progress:
+        progress.reason = reason
+
+
+@_waiting_user()
 def _wait_user_keypad(page, sec=300):
     print("▶ 보안 키패드입니다. 화면 키패드로 인증서 비밀번호를 직접 눌러 확인해 주세요(최대 5분 기다립니다).", flush=True)
     for _ in range(sec // 2):
         time.sleep(2)
         if not page.locator("#xwup_OkButton, #xwup_ok").first.is_visible():
             return
+    _failure_reason("timeout")
 
 
 def _drop_and_pw(page, cert, pw):
@@ -331,19 +390,22 @@ def login_comwel(page, site_cfg, cert, pw):
         page.click("label[for=mf_wfm_content_chkAgreeRgno1_input_0]")
         page.focus("#mf_wfm_content_rgno1_1")
         rrn = _rrn(site_cfg.get("_site"))
+        manual = not rrn
         if rrn:  # 사용자가 store-rrn 으로 저장해 둔 값(DPAPI) — 화면·로그에 찍지 않는다
             page.keyboard.type(rrn[:6], delay=40)
             page.focus("#mf_wfm_content_rgno1_2")
             page.keyboard.type(rrn[6:], delay=40)
             rrn = None
-        else:
-            print("▶ 브라우저의 주민등록번호 칸에 직접 입력해 주세요(최대 5분 기다립니다).", flush=True)
-        for _ in range(150):
-            time.sleep(2)
-            if len(page.input_value("#mf_wfm_content_rgno1_1")) == 6 and len(page.input_value("#mf_wfm_content_rgno1_2")) == 7:
-                break
-        else:
-            raise SystemExit("주민등록번호 입력을 기다리다 시간이 지났습니다")
+        with _waiting_user(manual):
+            if manual:
+                print("▶ 브라우저의 주민등록번호 칸에 직접 입력해 주세요(최대 5분 기다립니다).", flush=True)
+            for _ in range(150):
+                time.sleep(2)
+                if len(page.input_value("#mf_wfm_content_rgno1_1")) == 6 and len(page.input_value("#mf_wfm_content_rgno1_2")) == 7:
+                    break
+            else:
+                _failure_reason("timeout")
+                raise SystemExit("주민등록번호 입력을 기다리다 시간이 지났습니다")
         time.sleep(1)
         page.locator("a.boxes").filter(has_text="[개인] 공동인증서").first.click()
         _fill_xwup(page, cert, pw)
@@ -390,6 +452,7 @@ def _ksbiz_frame(page, timeout=30):
                 return fr
         time.sleep(1)
     page.screenshot(path=os.path.join(_logs(), "ksbiz_fail.png"))
+    _failure_reason("timeout")
     sys.exit("KSBiz 인증서 창을 찾지 못했습니다: " + " ".join(f.url[-30:] + "=" + str(_has(f, "certpwd")) + "/" + str(f.is_detached()) for f in page.frames))
 
 
@@ -424,6 +487,7 @@ def _fill_ksbiz(page, fr, cert, pw):
             return
         row = _cert_row(fr.locator("tr"), cert["cn"])
     if not row:
+        _failure_reason("no_certificate")
         raise RuntimeError("연금 인증서 창 목록에 이 인증서가 없습니다.")  # 고르지 못한 채 암호를 넣지 않는다
     row.click()
     if pw is None:
@@ -451,6 +515,7 @@ def login_nps(page, site_cfg, cert, pw):
         time.sleep(5)
         return False
     # 인증서 다음에 「비밀번호 확인」(EDI 사업장 비밀번호) 창이 뜬다(261103 실측, #pwdPassword)
+    manual = False
     try:
         page.wait_for_selector("#pwdPassword", state="visible", timeout=20000)
         sp = _sitepw(site_cfg["_site"])  # 사업장 비밀번호는 계정마다 다르다(secret_id 별 저장)
@@ -460,13 +525,18 @@ def login_nps(page, site_cfg, cert, pw):
             page.locator("#pwdPassword").locator("xpath=ancestor::*[.//button[normalize-space()='확인'] or .//a[normalize-space()='확인']][1]") \
                 .locator("button:has-text('확인'), a:has-text('확인')").first.click()
         else:
-            print("▶ 사업장 비밀번호(EDI)를 화면에 직접 넣고 확인을 눌러 주세요 — 저장하려면 store-sitepw nps", flush=True)
+            manual = True
     except Exception:  # noqa: BLE001 — 창이 안 뜨는 계정이면 그냥 진행
         pass
-    for _ in range(30):
-        time.sleep(2)
-        if "로그아웃" in page.inner_text("body")[:5000]:
-            return True
+    with _waiting_user(manual):
+        if manual:
+            print("▶ 사업장 비밀번호(EDI)를 화면에 직접 넣고 확인을 눌러 주세요 — 저장하려면 store-sitepw nps", flush=True)
+        for _ in range(30):
+            time.sleep(2)
+            if "로그아웃" in page.inner_text("body")[:5000]:
+                return True
+        if manual:
+            _failure_reason("timeout")
     return False
 
 
@@ -570,11 +640,13 @@ def login_nhis(page, site_cfg, cert, pw):
                 break  # PC 경로는 브라우저 창이 아니라 별도 인증서 창이 뜬다
             time.sleep(3)
     if not xw:
-        print("▶ PC 인증서 창이 떴으면 인증서를 고르고 암호를 입력해 주세요(최대 5분).")
-        for _ in range(150):
-            time.sleep(2)
-            if any(k in "".join(f.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''") for f in page.frames if not f.is_detached()) for k in ("로그아웃", "신규문서", "단위사업장 기호")):
-                return True
+        with _waiting_user():
+            print("▶ PC 인증서 창이 떴으면 인증서를 고르고 암호를 입력해 주세요(최대 5분).")
+            for _ in range(150):
+                time.sleep(2)
+                if any(k in "".join(f.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''") for f in page.frames if not f.is_detached()) for k in ("로그아웃", "신규문서", "단위사업장 기호")):
+                    return True
+            _failure_reason("timeout")
         return False
     _fill_xwup(page, cert, pw)
     if pw is None:
@@ -981,36 +1053,6 @@ def _port_alive(port):
         return False
 
 
-def _norm_path(s):
-    return s.replace("/", "\\").rstrip("\\").lower()
-
-
-def _profile_pids(profile, procs):
-    """(pid, 명령줄) 목록에서 이 계정 전용 프로필(--user-data-dir)을 잡은 프로세스만 고른다.
-    다른 계정 프로필(…-nhis1)이나 사용자 크롬은 고르지 않는다."""
-    want = _norm_path(profile)
-    out = []
-    for pid, cmd in procs:
-        if not cmd:
-            continue
-        # 경로에 공백이 있으면 인자 전체가 따옴표로 묶이기도 한다("--user-data-dir=C:\\A B\\…")
-        m = re.search(r'"--user-data-dir=([^"]+)"|--user-data-dir=(?:"([^"]+)"|(\S+))', cmd)
-        if m and _norm_path(m.group(1) or m.group(2) or m.group(3)) == want:
-            out.append(pid)
-    return out
-
-
-def _chrome_procs():
-    """실행 중인 chrome.exe 의 (pid, 명령줄). 못 읽으면 빈 목록."""
-    try:
-        import win32com.client
-        wmi = win32com.client.GetObject("winmgmts:")
-        return [(int(p.ProcessId), p.CommandLine) for p in
-                wmi.ExecQuery("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='chrome.exe'")]
-    except Exception:  # noqa: BLE001
-        return []
-
-
 def _clear_stale_profile(profile, port, force=False):
     """창은 닫혔는데 그 프로필을 잡은 크롬이 남아 있으면 새 창이 「기존 브라우저 세션에서 여는 중」으로
     바로 꺼진다(261104 건보 대리인1 실측 — 포트 없음, 다시 누르면 됨). 포트가 죽어 있을 때만 정리한다.
@@ -1102,11 +1144,17 @@ def _open_plain(p, profile, port, site):
     return ctx, close
 
 
-def _hide(text):
+_numbers: set[str] = set()
+
+
+def _hide(text: str) -> str:
     """이번 실행에서 꺼내 쓴 비밀값을 글에서 지운다. Playwright 는 입력에 실패하면 넣으려던 값을 오류에 적고, 사이트 알림이 되풀이할 수도 있다."""
     for v in secret_store.USED:
         for s in {v, repr(v)[1:-1], json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]}:
             text = text.replace(s, "●●●")
+    for number in sorted(_numbers, key=len, reverse=True):
+        # 사업자번호 뒤에 한 자리가 붙은 사업장관리번호(11자리)도 가린다. 더 긴 숫자는 다른 번호라 둔다
+        text = re.sub(rf"(?<!\d){'-?'.join(number)}(?:-?\d)?(?!\d)", "●●●", text)
     return text
 
 
@@ -1114,10 +1162,30 @@ def print(*args, **kw):  # noqa: A001 — 이 파일의 모든 출력은 실행 
     builtins.print(*(_hide(str(a)) for a in args), **kw)
 
 
-def login(target, cert_idx, keep, dry=False, restart=False):
+def login(target: str, cert_idx: int | None, keep: bool, dry: bool = False, restart: bool = False) -> bool:
+    progress = _Progress(None if dry else target)
+    token = _progress.set(progress)
+    ok = False
+    try:
+        progress.mark("starting", first=True)
+        ok = _login(target, cert_idx, keep, dry, restart, progress)
+        return ok
+    finally:
+        _numbers.clear()
+        progress.mark("done" if ok else "failed")
+        _progress.reset(token)
+
+
+def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bool, progress: _Progress) -> bool:
     site, site_cfg, profile, port, tag = _resolve(target)
+    for field in ("mng_no", "bizno"):
+        if digits := accounts._digits(site_cfg.get(field)):
+            _numbers.add(digits)
+    progress.reason = "no_certificate"
     cert = _pick_cert(site_cfg, cert_idx)
+    progress.reason = "no_password"
     pw = None if dry else _secret(cert["cn"])
+    progress.reason = "no_chrome"
     print(time.strftime("%Y-%m-%d %H:%M:%S"), f"공단 로그인 {__version__}", "시작", target, "포트", port)
     _clear_stale_profile(profile, port, force=restart)
     with sync_playwright() as p:
@@ -1139,6 +1207,7 @@ def login(target, cert_idx, keep, dry=False, restart=False):
             ctx, close = _open()
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            progress.reason = "login_failed"
             msgs = []
             # 「키보드보안 설치·적용」 권유 확인창은 취소(설치·다운로드로 빠지지 않게), 나머지는 확인
             page.on("dialog", lambda d: (msgs.append(_hide(d.message)[:200]),
@@ -1147,16 +1216,24 @@ def login(target, cert_idx, keep, dry=False, restart=False):
                 ok = SITES[site](page, site_cfg, cert, pw)
             except BaseException as e:  # noqa: BLE001 — 예외여도 창을 남기고 사유를 파일로 남긴다
                 ok = False
+                if isinstance(e, (TimeoutError, PlaywrightTimeout)):
+                    progress.reason = "timeout"
                 msgs.append("예외: " + type(e).__name__ + " " + _hide(str(e))[:300])
                 try:
                     page.screenshot(path=logkeep.stamped(_logs(), "fail", tag, "png"))
                 except Exception:  # noqa: BLE001
                     pass
             pw = None
+            expires = cert.get("not_after") or "?"
+            if (not ok and progress.reason == "login_failed" and expires != "?"
+                    and expires < datetime.now(timezone.utc).date().isoformat()):
+                progress.reason = "no_certificate"
+            progress.mark("done" if ok else "failed")
             with open(os.path.join(_logs(), f"last_{tag}.txt"), "w", encoding="utf-8") as f:
                 f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("로그인 성공" if ok else "로그인 실패") + " | " + _hide(" / ".join(msgs[-4:])) + "\n")
             print("로그인 성공" if ok else "로그인 실패", "| 알림:", " / ".join(msgs[-3:]) or "없음")
             secret_store.USED.clear()  # 창을 열어 두는 동안 들고 있지 않는다. 뒤늦은 사이트 알림은 가릴 수 없으니 적지 않는다
+            _numbers.clear()
             if keep:  # 실패해도 창을 남겨 사용자가 직접 마무리할 수 있게
                 print("브라우저를 열어 둡니다. 끝내려면 창을 닫으세요.")
                 closed = []

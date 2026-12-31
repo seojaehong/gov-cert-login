@@ -91,14 +91,17 @@ def _run_log(key_id):
     return open(logkeep.stamped(accounts.LOGS, "run", key_id, "log"), "w", encoding="utf-8")
 
 
-def spawn_login(key_id):
-    log = _run_log(key_id)
+def spawn_login(key_id: str, restart: bool = False) -> subprocess.Popen:
+    cmd = _gov_login_cmd("login", key_id, "--keep")
+    if restart:
+        cmd.append("--restart")
     base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    kw = dict(cwd=accounts.LOGS, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True)
-    try:
-        subprocess.Popen(_gov_login_cmd("login", key_id, "--keep"), creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kw)
-    except OSError:  # 작업 개체가 빠져나가기를 막으면 그냥 띄운다
-        subprocess.Popen(_gov_login_cmd("login", key_id, "--keep"), creationflags=base, **kw)
+    with _run_log(key_id) as log:
+        kw = dict(cwd=accounts.LOGS, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True)
+        try:
+            return subprocess.Popen(cmd, creationflags=base | CREATE_BREAKAWAY_FROM_JOB, **kw)
+        except OSError:  # 작업 개체가 빠져나가기를 막으면 그냥 띄운다
+            return subprocess.Popen(cmd, creationflags=base, **kw)
 
 
 def _port_alive(port):

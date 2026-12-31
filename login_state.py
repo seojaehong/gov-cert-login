@@ -1,8 +1,6 @@
 """포트별 로그인 상태 한 줄 출력. python login_state.py 9337 9338"""
 import sys
 
-from playwright.sync_api import sync_playwright
-
 INSURE4_AGREE = "updateTrsmAgreYmdView"  # 4insure 이용약관 재동의 화면 — 동의하기 전에는 로그인이 끝난 것이 아니다
 
 
@@ -11,6 +9,8 @@ def logged_in(url, text):
 
 
 def main():
+    from playwright.sync_api import sync_playwright
+
     if sys.stdout:
         sys.stdout.reconfigure(encoding="utf-8")
     with sync_playwright() as p:

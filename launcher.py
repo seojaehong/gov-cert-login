@@ -5,10 +5,27 @@
 상태 = 포트 생존 + login_state.py(화면의 「로그아웃」 등 글자). 6초마다 갱신하고 sessions.json 에 기록한다.
 실행: pythonw launcher.py   (이미 떠 있으면 새로 띄우지 않는다)
 """
+import sys
+
+SCRIPTS = ("gov_login", "login_state", "native_host", "app_link")
+
+
+def _run_script(name: str, args: list[str]) -> None:
+    import runpy
+    if name not in SCRIPTS:
+        sys.exit(f"알 수 없는 실행 이름: {name}")
+    sys.argv = [name + ".py", *args]
+    runpy.run_module(name, run_name="__main__")
+
+
+# Dispatch before loading the GUI, certificate libraries or account settings.
+if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] == "--run":
+    _run_script(sys.argv[2], sys.argv[3:])
+    sys.exit(0)
+
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 import urllib.request
@@ -27,7 +44,6 @@ HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # l
 PY = os.path.join(os.path.dirname(sys.executable), "python.exe")  # pythonw 로 떠도 자식은 python.exe
 NOWIN = subprocess.CREATE_NO_WINDOW
 OUT = accounts.LOGS
-SCRIPTS = ("gov_login", "login_state", "native_host")  # 설치본에서는 exe 가 「--run 이름」으로 이것들을 대신 실행한다
 
 
 def _cmd(script, *args):
@@ -52,9 +68,6 @@ def _reload():
                 del STATE[k]
         for k in KEYS:
             STATE.setdefault(k, {"state": "off", "note": "꺼짐", "since": None})
-
-
-_reload()
 
 
 def _now():
@@ -382,21 +395,10 @@ def _single_instance():
     return False
 
 
-def _run_script(name, args):
-    """설치본 전용 — exe --run gov_login login … 처럼 동봉 스크립트를 그 자리에서 실행한다."""
-    import runpy
-    if name not in SCRIPTS:
-        sys.exit(f"알 수 없는 실행 이름: {name}")
-    sys.argv = [name + ".py", *args]
-    runpy.run_module(name, run_name="__main__")
-
-
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--run":
-        _run_script(sys.argv[2], sys.argv[3:])
-        sys.exit(0)
     if not _single_instance():
         sys.exit(0)
+    _reload()
     logkeep.purge_old(OUT)  # 30일 지난 실행 기록 정리
     _log(f"공단 로그인 {__version__} 시작")
     threading.Thread(target=_poll, daemon=True).start()

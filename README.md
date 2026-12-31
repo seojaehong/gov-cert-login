@@ -57,6 +57,10 @@ Windows에서 Node.js 18 이상을 설치한 뒤 터미널에서 `npx gov-cert-l
 
 ## 다른 프로그램이 로그인된 창을 쓰려면
 
+설치본은 `GovLogin.exe --run app_link`, 개발본은 `python app_link.py`로 실행합니다.
+표준입력에 [요청 JSON](docs/app_link.md) 하나를 쓰고 닫으면 UTF-8 JSON 한 줄로 답합니다.
+`open`으로 한 번 요청한 뒤 `state`로 확인하고, `ready`일 때 받은 포트를 사용하세요.
+
 런처는 `%LOCALAPPDATA%\gov-cert-login\sessions.json`에 키별 크롬 디버깅 포트와 상태를 적습니다.
 Playwright 등에서 `connect_over_cdp("http://127.0.0.1:<포트>")`로 붙어 조회할 수 있습니다.
 
