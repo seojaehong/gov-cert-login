@@ -286,10 +286,10 @@ def _window(key: dict, pid: int) -> str:
         pythoncom.CoUninitialize()
 
 
-_MAX_RESPONSE = 1024 * 1024
+_MAX_RESPONSE = 8 * 1024 * 1024
 _FRAME = """(() => {
     const e = self === top && document.getElementById('mf_wfm_header_txt_memberName');
-    return [document.body ? document.body.innerText.slice(0, 6000) : '',
+    return [self.origin, document.body ? document.body.innerText.slice(0, 6000) : '',
             e && e.offsetParent ? e.innerText.trim() : ''];
 })()"""
 
@@ -334,7 +334,7 @@ async def _message(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -
         opcode = 0
 
 
-async def _page(port: int, target: dict, hint: str) -> bool:
+async def _page(port: int, site: str, target: dict, hint: str) -> bool:
     # Use only the verified loopback port, never an address supplied by a tab.
     path = f"/devtools/page/{target['id']}"
     if not re.fullmatch(r"/devtools/page/[a-zA-Z0-9-]+", path):
@@ -356,8 +356,7 @@ async def _page(port: int, target: dict, hint: str) -> bool:
         _send(writer, b'{"id":1,"method":"Page.enable"}')
         _send(writer, b'{"id":2,"method":"Runtime.enable"}')
         pending: set[int] = set()
-        enabled = marked = False
-        matched = not hint
+        enabled = False
         while not enabled or pending:
             msg = await _message(reader, writer)
             if msg.get("method") == "Page.javascriptDialogOpening":
@@ -374,26 +373,25 @@ async def _page(port: int, target: dict, hint: str) -> bool:
             elif msg.get("id") in pending:
                 pending.remove(msg["id"])
                 value = msg.get("result", {}).get("result", {}).get("value")
-                if isinstance(value, list) and len(value) == 2:
-                    text, member = value
-                    marked |= logged_in(target["url"], text)
-                    if member and hint and re.search(hint, member):
-                        matched = True
-                    if marked and matched:
+                if isinstance(value, list) and len(value) == 3:
+                    origin, text, member = value
+                    # The tab may have moved since /json/list, so judge each document by its own origin.
+                    if _site_url(site, origin) and (
+                            bool(member and re.search(hint, member)) if hint else logged_in(target["url"], text)):
                         return True
         return False
     finally:
         writer.close()
 
 
-async def _pages(port: int, targets: list[dict], hint: str, end: float) -> bool:
-    tasks = [asyncio.create_task(_page(port, target, hint)) for target in targets]
+async def _pages(port: int, site: str, targets: list[dict], hint: str, end: float) -> bool:
+    tasks = [asyncio.create_task(_page(port, site, target, hint)) for target in targets]
     try:
         for result in asyncio.as_completed(tasks, timeout=max(0, end - time.monotonic())):
             try:
                 if await result:
                     return True
-            except (OSError, ValueError, KeyError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            except Exception:
                 continue  # A closed or unresponsive tab says nothing about the others.
         return False
     finally:
@@ -415,7 +413,7 @@ def _logged_in(key: dict, end: float) -> bool:
     finally:
         conn.close()
     hint = key["cfg"].get("account_hint") if site == "comwel" else ""
-    return bool(targets) and asyncio.run(_pages(port, targets, hint or "", end))
+    return bool(targets) and asyncio.run(_pages(port, site, targets, hint or "", end))
 
 
 class RealDeps:
@@ -432,11 +430,11 @@ class RealDeps:
             import win32api
             import win32process
             created = win32process.GetProcessTimes(win32api.GetCurrentProcess())["CreationTime"]
-            self.deadline = time.monotonic() + 10 - (time.time() - created.timestamp())
+            self.deadline = time.monotonic() + 13 - (time.time() - created.timestamp())
         return self.deadline - time.monotonic()
 
     def lock(self, key_id: str) -> AbstractContextManager[None]:
-        return account_lock(key_id, self._remaining())
+        return account_lock(key_id, min(3, self._remaining()))  # 창과 로그인 확인에 쓸 시간을 남긴다
 
     def window(self, key: dict) -> str:
         self._owners.pop(key["port"], None)

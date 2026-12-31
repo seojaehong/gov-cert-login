@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import DEFAULT, MagicMock, Mock
@@ -255,6 +256,8 @@ def test_local_chrome_frames_hint_and_blocked_tabs(tmp_path: Path, monkeypatch: 
 
         assert not check()
         monkeypatch.setattr(link, "_site_url", lambda site, url: url.startswith(local))
+        assert not check()  # 목록에서는 맞는 주소였지만 지금 문서의 출처는 아니다
+        monkeypatch.setattr(link, "_site_url", lambda site, url: (url + "/").startswith(local))
         assert check()
         key["cfg"]["account_hint"] = "로그아웃"
         assert not check()
@@ -263,6 +266,7 @@ def test_local_chrome_frames_hint_and_blocked_tabs(tmp_path: Path, monkeypatch: 
         page.locator("div").evaluate("e => e.hidden = true")
         assert not check()
         page.locator("div").evaluate("e => e.hidden = false")
+        key["cfg"].clear()
         page.evaluate("path => history.pushState(null, '', path)", login_state.INSURE4_AGREE)
         assert not check()
         page.evaluate("history.back()")
@@ -382,10 +386,20 @@ def test_dry_and_unwritable(fake_login: tuple[MagicMock, list], monkeypatch: pyt
     assert gov.login(KID, None, False)
 
 
+@pytest.fixture
+def stranger() -> Iterator[int]:
+    """살아 있는 다른 로그인 과정 노릇을 하는 프로세스."""
+    proc = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        yield proc.pid
+    finally:
+        proc.communicate(b"\n", timeout=20)
+
+
 @pytest.mark.parametrize("restart", [False, True])
 @pytest.mark.parametrize("state", ["starting", "waiting_user"])
-def test_existing_login_untouched(monkeypatch: pytest.MonkeyPatch, restart: bool, state: str) -> None:
-    link.write_progress(KID, state, pid=os.getppid())
+def test_existing_login_untouched(monkeypatch: pytest.MonkeyPatch, stranger: int, restart: bool, state: str) -> None:
+    link.write_progress(KID, state, pid=stranger)
     original = link._path(KID).read_bytes()
     login = Mock(return_value=True)
     monkeypatch.setattr(gov, "_login", login)
@@ -396,14 +410,23 @@ def test_existing_login_untouched(monkeypatch: pytest.MonkeyPatch, restart: bool
     assert link._path(KID).read_bytes() == original
 
 
-def test_handoff_and_late_records(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_venv_launcher_pid_is_not_a_rival(fake_login: tuple[MagicMock, list], monkeypatch: pytest.MonkeyPatch) -> None:
+    """가상환경의 python.exe 는 진짜 파이썬을 자식으로 띄우므로 부모가 적은 pid 가 자식의 부모다."""
+    monkeypatch.setattr(link.RealDeps, "progress",
+                        lambda *_: dict(state="starting", reason=None, pid=os.getppid(), since=time.time()))
+    monkeypatch.setitem(gov.SITES, "nps", lambda *_: True)
+    assert gov.login(KID, None, False)
+    assert [e[1] for e in fake_login[1]] == ["starting", "done"]
+
+
+def test_handoff_and_late_records(monkeypatch: pytest.MonkeyPatch, stranger: int) -> None:
     deps = link.RealDeps()
     link.write_progress(KID, "starting", pid=os.getpid())
     first = gov._Progress(KID)
     first.mark("starting", first=True)
     first.mark("waiting_user")
     assert deps.progress(KID)["state"] == "waiting_user"
-    link.write_progress(KID, "starting", pid=os.getppid())
+    link.write_progress(KID, "starting", pid=stranger)
     original = link._path(KID).read_bytes()
     for state in ("waiting_user", "starting", "done", "failed"):
         first.mark(state)
@@ -446,6 +469,9 @@ def test_hide_numbers_in_dialog_log(fake_login: tuple[MagicMock, list], monkeypa
     cfg = dict(mng_no="12345678901", bizno="987-65-43210")
     monkeypatch.setattr(gov, "_resolve", lambda _: ("nps", cfg, "p", "1", "tag"))
     text = "123-45-67890-1 12345678901 987-65-43210 9876543210"
+    monkeypatch.setattr(gov, "_numbers", {"1234567890"})
+    assert gov._hide("접수 912345678907") == "접수 912345678907"
+    gov._numbers.clear()
     page, _ = fake_login
     page.on.side_effect = lambda _, cb: cb(Mock(message=text))
     monkeypatch.setitem(gov.SITES, "nps", Mock(side_effect=RuntimeError(text)))

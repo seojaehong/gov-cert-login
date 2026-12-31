@@ -255,10 +255,10 @@ class _Progress:
         if not self.target or self.finished:
             return
         try:
-            with app_link.account_lock(self.target, timeout=15 if first else 4):
+            with app_link.account_lock(self.target, timeout=15):
                 deps = app_link.RealDeps()
                 record = deps.progress(self.target) or {}
-                if record.get("pid") != os.getpid():
+                if record.get("pid") not in (os.getpid(), os.getppid()):  # 가상환경 실행기는 부모 pid 로 적힌다
                     if not first:
                         return
                     if app_link.progress_status(record, deps) in app_link.ACTIVE:
@@ -1151,7 +1151,7 @@ def _hide(text: str) -> str:
         for s in {v, repr(v)[1:-1], json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]}:
             text = text.replace(s, "●●●")
     for number in sorted(_numbers, key=len, reverse=True):
-        text = re.sub("-?".join(number), "●●●", text)
+        text = re.sub(rf"(?<!\d){'-?'.join(number)}(?!\d)", "●●●", text)
     return text
 
 
