@@ -47,6 +47,7 @@
 1. 창이 `other` → `failed`/`port_taken`, `window: false`.
 2. 진행 중 → 기록의 `state` 그대로. 화면에 로그인된 것처럼 보여도 아직 `ready` 가 아니다.
 3. 창이 `ours` 이고 로그인되어 보임 → `ready`. 기록이 실패여도 사람이 직접 로그인했을 수 있으므로 `ready` 다.
+   - 창이 `ours` 이고 기록이 `done` 이 된 지 30초를 넘지 않았는데 로그인되어 보이지 않음 → `starting`. 화면이 아직 뜨는 중이다.
 4. 기록이 `failed` → 그 `reason`. `window` 는 창이 `ours` 인지다.
 5. 기록이 `starting`·`waiting_user` 인데 진행 중이 아님 → `pid` 가 살아 있으면 `failed`/`timeout`, 죽었으면 `failed`/`login_failed`. `window` 는 창이 `ours` 인지다.
 6. 창이 `ours` → `signed_out`.
@@ -56,7 +57,7 @@
 | 결과 | `restart: false` | `restart: true` |
 |---|---|---|
 | `port_taken` | 그대로 답함 | 그대로 답함 |
-| 진행 중 | 그대로 답함 | 그대로 답함. 두 번 띄우지 않는다 |
+| 진행 중(`done` 뒤 30초 포함, 이때 `restart: true` 는 다시 로그인) | 그대로 답함 | 그대로 답함. 두 번 띄우지 않는다 |
 | `ready` | 그대로 답함 | 창을 닫고 다시 로그인 → `starting` |
 | 창이 `ours` 인 나머지 | `signed_out` 으로 답함. 창을 건드리지 않는다 | 창을 닫고 다시 로그인 → `starting` |
 | 창이 `free` 인 나머지 | 로그인을 시작 → `starting` | 로그인을 시작 → `starting` |

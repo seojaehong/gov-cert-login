@@ -405,3 +405,19 @@ def test_busy_lock_reports_starting_without_spawn() -> None:
 
     deps.lock = busy
     check(app_link.answer(encode(OPEN), deps), deps, result(k, "starting"))
+
+
+@pytest.mark.parametrize("window", ["free", "ours"])
+@pytest.mark.parametrize("age", [0, 30, 31])
+@pytest.mark.parametrize("logged", [False, True])
+@pytest.mark.parametrize("query", [False, True])
+def test_page_settling_after_login(window: str, age: int, logged: bool, query: bool) -> None:
+    k = key()
+    deps = FakeDeps([k], window, logged, "done", age=age)
+    reply = app_link.answer(encode(STATE if query else OPEN), deps)
+    if window == "free":
+        expected = result(k, "closed" if query else "starting")
+        check(reply, deps, expected, query=query, spawn=None if query else (k["id"], False))
+    else:
+        state = "ready" if logged else "starting" if age <= 30 else "signed_out"
+        check(reply, deps, result(k, state), query=query)

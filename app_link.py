@@ -23,6 +23,7 @@ from login_state import logged_in
 
 LIMIT = 64 * 1024
 ACTIVE = {"starting": 240, "waiting_user": 300}
+SETTLE = 30  # 로그인 직후에는 화면이 뜨는 중이라 글자를 못 읽을 수 있다(261231 연금 실측)
 REASONS = ("no_password", "no_certificate", "no_chrome", "port_taken", "login_failed", "timeout")
 T = TypeVar("T")
 
@@ -129,6 +130,8 @@ def _answer(raw: bytes, deps: RealDeps) -> dict:
             return reply("starting")
         if ours and deps.logged_in(key):
             return reply("ready", port=key["port"])
+        if ours and record.get("state") == "done" and 0 <= deps.now() - record["since"] <= SETTLE:
+            return reply("starting")
         if not opening:
             if record.get("state") == "failed":
                 reason = record.get("reason")
