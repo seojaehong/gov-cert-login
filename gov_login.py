@@ -176,9 +176,9 @@ def _name_rank(texts, cn, others):
                 rank = 3
             elif m:
                 # 글자가 바로 이어지거나(…0001 → …00012, …0001-2) 짧은 번호가 붙으면 더 긴 다른 이름이다
-                if any(o in s for o in longer) or re.search(r"\w$", line[:m.start()]) or re.match(r"[-_]?\w|\s+\d{1,3}(?!\d|[-./])", line[m.end():]):
+                if any(o in s for o in longer) or re.match(r"[-_]?\w|\s+\d{1,3}(?!\d|[-./])", line[m.end():]):
                     return 0
-                rank = max(rank, 2)
+                rank = max(rank, 1 if line[:m.start()].strip() else 2)  # 앞에 글자가 붙었으면 표시인지 다른 이름인지 모른다
             elif head in s:
                 seen = s[s.index(head):].rstrip(".…")
                 if not want.startswith(seen):
@@ -813,7 +813,7 @@ def login_kosha(page, site_cfg, cert, pw):
     if len(b) != 10:
         raise ValueError("산업안전포털 사업자 로그인에는 사업자등록번호 10자리가 필요합니다.")
     pop = _kosha_open_cert_popup(page, b)
-    pop.on("dialog", lambda d: (print("인증서 창 알림:", _hide(d.message)[:120]), d.accept()))
+    pop.on("dialog", lambda d: (secret_store.USED and print("인증서 창 알림:", _hide(d.message)[:120]), d.accept()))
     row = _cert_row(pop.locator("#kc_cert_list tr"), cert["cn"])
     if not row:  # 브라우저 저장소에 없으면 인증서 파일을 넣는다 → 「브라우저 저장소에 인증서가 등록되었습니다」
         pop.set_input_files("#fileInput", files_of(cert))
@@ -849,7 +849,7 @@ def _hometax_row(fr, cn):
     이름이 똑같은 행을 먼저 찾고, 없으면 그 이름으로 시작하는 행을 쓴다."""
     want = re.sub(r"\s+", "", cn)
     links = fr.locator("#dataTable tbody tr a[aria-label]")
-    names = [re.sub(r"\s+", "", links.nth(i).get_attribute("aria-label") or "") for i in range(links.count())]
+    names = [re.sub(r"\s+", "", s) for s in links.evaluate_all("e => e.map(x => x.getAttribute('aria-label') || '')")]
     for same in (lambda s: s in (want, want + "선택됨"), lambda s: s.startswith(want)):
         for i, s in enumerate(names):
             if same(s):
@@ -1156,7 +1156,7 @@ def login(target, cert_idx, keep, dry=False, restart=False):
             with open(os.path.join(_logs(), f"last_{tag}.txt"), "w", encoding="utf-8") as f:
                 f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + ("로그인 성공" if ok else "로그인 실패") + " | " + _hide(" / ".join(msgs[-4:])) + "\n")
             print("로그인 성공" if ok else "로그인 실패", "| 알림:", " / ".join(msgs[-3:]) or "없음")
-            secret_store.USED.clear()  # 비밀값을 쓸 일이 끝났다 — 창을 열어 두는 동안 들고 있지 않는다
+            secret_store.USED.clear()  # 창을 열어 두는 동안 들고 있지 않는다. 뒤늦은 사이트 알림은 가릴 수 없으니 적지 않는다
             if keep:  # 실패해도 창을 남겨 사용자가 직접 마무리할 수 있게
                 print("브라우저를 열어 둡니다. 끝내려면 창을 닫으세요.")
                 closed = []

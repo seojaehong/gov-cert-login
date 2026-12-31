@@ -82,6 +82,8 @@ def page(pw):
     ([f"<td><a aria-label='{B}9 선택됨'>가상법인…</a></td>", f"<td><a aria-label='{B} 선택됨'>가상법인…</a></td>"], 1),
     ([f"<td title='동{B}'>동가상…</td>", f"<td title='{B}'>가상…</td>"], 1),   # 앞에 글자가 붙은 다른 이름
     ([f"<td title='{B}'>가상법인 달별빛 인… (만료예정)</td>"], 0),       # 칸에 표시가 섞여도 속성의 전체 이름을 본다
+    ([f"<td title='{B}'>만료예정{B}</td>", "<td>동가상법인 달별빛 인…</td>"], 0),
+    ([f"<td>만료예정{B}</td>"], 0),
 ])
 def test_cert_row_picks_only_this_cert(page, rows, want, monkeypatch):
     monkeypatch.setattr(gov_login, "certs", lambda: [{"cn": c} for c in (B, "전혀 다른 이름", *([B + " 별관"] if "별관" in str(rows) else []))])
