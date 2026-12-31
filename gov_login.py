@@ -154,17 +154,22 @@ def _click_ok(page):
 
 def _cert_row(rows, cn):
     """인증서 창 목록에서 이 인증서의 행(없으면 None). 한 사무소에 이름 앞부분이 같은 인증서가 여럿이면 앞 10글자로는 갈리지 않는다
-    (261231 — 「○○ 인천(WI)…」과 「○○ 인천(Wi)…」). 전체 CN 이 보이는 행을 먼저 찾고, 이름이 잘려 보이는 목록이면
-    앞 10글자가 같은 행이 하나일 때만 고른다. 여럿이면 엉뚱한 인증서를 고르지 않고 멈춘다."""
+    (261231 — 「○○ 인천(WI)…」과 「○○ 인천(Wi)…」). 전체 CN 이 있는 행을 먼저 찾는다. 이름이 잘려 보이는 목록이면 보이는 만큼이
+    이 CN 의 앞부분인 행만 후보로 보고, 후보가 여럿이면 엉뚱한 인증서를 고르지 않고 멈춘다."""
     want = re.sub(r"\s+", "", cn)
     near = rows.filter(has_text=cn[:10])
-    n = near.count()
-    for i in range(n):
-        if want in re.sub(r"\s+", "", near.nth(i).evaluate("e => e.outerHTML")):
-            return near.nth(i)
-    if n > 1:
-        raise RuntimeError(f"이름이 비슷한 인증서가 {n}개라 고르지 못했습니다. 인증서 창에서 직접 골라 주세요.")
-    return near.first if n else None
+    cut = []
+    for i in range(near.count()):
+        row = near.nth(i)
+        if want in re.sub(r"\s+", "", row.evaluate("e => e.outerHTML")):
+            return row
+        for cell in re.split(r"[\t\n]+", row.inner_text()):
+            if cn[:10] in cell and want.startswith(re.sub(r"\s+", "", cell[cell.index(cn[:10]):]).rstrip(".…")):
+                cut.append(row)
+                break
+    if len(cut) > 1:
+        raise RuntimeError(f"이름이 비슷한 인증서가 {len(cut)}개라 고르지 못했습니다. 인증서 창에서 직접 골라 주세요.")
+    return cut[0] if cut else None
 
 
 def _fill_xwup(page, cert, pw):
@@ -367,8 +372,8 @@ def _fill_ksbiz(page, fr, cert, pw):
        → 암호창 #pop_cert (「브라우저에 저장」 #save_sign 기본 체크) → 그 창의 확인
     """
     time.sleep(2)
-    row = fr.locator("tr").filter(has_text=cert["cn"][:10])
-    if not row.count():
+    row = _cert_row(fr.locator("tr"), cert["cn"])
+    if not row:
         fs = files_of(cert)
         fr.locator("#searchSign").click()
         time.sleep(1.5)
@@ -388,9 +393,9 @@ def _fill_ksbiz(page, fr, cert, pw):
                 return
         except Exception:  # noqa: BLE001
             return
-        row = fr.locator("tr").filter(has_text=cert["cn"][:10])
-    if row.count():
-        row.first.click()
+        row = _cert_row(fr.locator("tr"), cert["cn"])
+    if row:
+        row.click()
     if pw is None:
         print("[dry] 브라우저 저장소에 인증서 있음 → 목록 선택 경로")
         return
@@ -686,7 +691,7 @@ def login_labor(page, site_cfg, cert, pw):
     if cert.get("files"):  # pfx — 「브라우저」 저장소 → 「브라우저로 공동인증서 가져오기」 → #filefile2 + 가져오기 암호(261128 실측)
         fr.click("#stg_web")
         page.wait_for_timeout(2000)
-        if not fr.locator("#dataTable tbody tr").filter(has_text=cert["cn"][:10]).count():
+        if not _cert_row(fr.locator("#dataTable tbody tr"), cert["cn"]):
             if pw is None:
                 print("[dry] 브라우저 저장소 열기까지 확인(pfx 가져오기는 암호가 필요해 건너뜀)")
                 return False
@@ -779,14 +784,14 @@ def login_kosha(page, site_cfg, cert, pw):
         raise ValueError("산업안전포털 사업자 로그인에는 사업자등록번호 10자리가 필요합니다.")
     pop = _kosha_open_cert_popup(page, b)
     pop.on("dialog", lambda d: (print("인증서 창 알림:", d.message[:120]), d.accept()))
-    rows = pop.locator("#kc_cert_list tr").filter(has_text=cert["cn"][:10])
-    if not rows.count():  # 브라우저 저장소에 없으면 인증서 파일을 넣는다 → 「브라우저 저장소에 인증서가 등록되었습니다」
+    row = _cert_row(pop.locator("#kc_cert_list tr"), cert["cn"])
+    if not row:  # 브라우저 저장소에 없으면 인증서 파일을 넣는다 → 「브라우저 저장소에 인증서가 등록되었습니다」
         pop.set_input_files("#fileInput", files_of(cert))
         pop.wait_for_timeout(3000)
-        rows = pop.locator("#kc_cert_list tr").filter(has_text=cert["cn"][:10])
-    if not rows.count():
+        row = _cert_row(pop.locator("#kc_cert_list tr"), cert["cn"])
+    if not row:
         raise RuntimeError("KSign 인증서 창 목록에 이 인증서가 없습니다.")
-    rows.first.click()
+    row.click()
     if pw is None:
         print("[dry] KSign 인증서 창·목록 선택까지 확인")
         return False

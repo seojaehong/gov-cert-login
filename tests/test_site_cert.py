@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """사이트별 인증서와 비슷한 이름의 인증서 고르기. 가짜 값만 쓴다."""
+import re
+
 import pytest
 
 import accounts
@@ -60,11 +62,16 @@ class Rows:
     def evaluate(self, _js):
         return self.html[0]
 
+    def inner_text(self):
+        return re.sub(r"<[^>]+>", "\t", self.html[0])
+
 
 def test_similar_names_pick_the_exact_cert():
     a, b = "가상법인 달별빛 인천(WI)0001", "가상법인 달별빛 인천(Wi)0002"
     assert gov_login._cert_row(Rows([f"<tr>{a}</tr>", f"<tr>{b}</tr>"]), b).html == [f"<tr>{b}</tr>"]
     assert gov_login._cert_row(Rows(["<tr>가상법인 달별빛 인...</tr>"]), b).html == ["<tr>가상법인 달별빛 인...</tr>"]
+    # 비슷한 이름의 다른 인증서만 있으면 그것을 고르지 않는다
+    assert gov_login._cert_row(Rows([f"<tr>{a}</tr>"]), b) is None
     assert gov_login._cert_row(Rows(["<tr>다른 이름</tr>"]), b) is None
     with pytest.raises(RuntimeError, match="비슷한"):
         gov_login._cert_row(Rows(["<tr>가상법인 달별빛 인...</tr>"] * 2), b)
