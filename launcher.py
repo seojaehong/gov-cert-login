@@ -194,6 +194,7 @@ def _setup_view():
                 v = {"kind": sc.get("kind", "사무대행기관"), "isoa_no": sc.get("isoa_no", ""), "bplc_no": sc.get("bplc_no", "")}
             elif sid == "nps":
                 v = {"mng_no": sc.get("mng_no", ""), "sitepw_saved": secret_store.has("site:" + sec)}
+            v["cert_cn"] = sc.get("cert_cn", "")
             sites[sid] = v
         accts.append({"id": a["id"], "label": a.get("label", a["id"]), "cert_cn": a.get("cert_cn"),
                       "cert_pw_saved": bool(a.get("cert_cn")) and secret_store.has(a["cert_cn"]), "sites": sites})
@@ -210,12 +211,24 @@ def _setup_save(form):
     pw = secrets.get("cert_pw") or ""
     if not pw and not secret_store.has(form.get("cert_cn") or ""):
         raise ValueError("인증서 비밀번호를 입력해 주세요.")
+    site_pws = {}  # 사이트별 인증서 CN → 비밀번호
+    for sid, f in (form.get("sites") or {}).items():
+        cn = (f or {}).get("cert_cn")
+        if not cn or cn == form.get("cert_cn"):
+            continue
+        spw = (secrets.get("site_cert_pw") or {}).get(sid) or ""
+        if spw:
+            site_pws[cn] = spw
+        elif cn not in site_pws and not secret_store.has(cn):
+            raise ValueError(f"{accounts.SITE[sid][2]}에 쓸 인증서의 비밀번호를 입력해 주세요.")
     rrn = "".join(ch for ch in str(secrets.get("rrn") or "") if ch.isdigit())
     if secrets.get("rrn") and len(rrn) != 13:
         raise ValueError("주민등록번호는 13자리입니다.")
     aid = accounts.upsert(form, cert_cns)
     if pw:
         secret_store.put(form["cert_cn"], pw)
+    for cn, spw in site_pws.items():
+        secret_store.put(cn, spw)
     sec = {k["site"]: k["secret_id"] for k in accounts.keys() if k["acct"] == aid}
     if rrn and "comwel" in sec:
         secret_store.put("rrn:" + sec["comwel"], rrn)

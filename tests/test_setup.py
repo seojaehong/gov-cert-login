@@ -151,7 +151,7 @@ def test_kosha_bizno_saved_validated_and_key_ready(env):
 def test_kosha_login_registered():
     import gov_login
     assert gov_login.SITES["kosha"] is gov_login.login_kosha
-    assert [s[0] for s in accounts.SITES][-1] == "kosha"  # 끝에 붙여 기존 사이트의 기본 포트 순번을 밀지 않는다
+    assert [s[0] for s in accounts.SITES][7] == "kosha"  # 끝에 붙여 기존 사이트의 기본 포트 순번을 밀지 않는다
 
 
 def test_kosha_logged_in_ignores_logout_inside_popup():

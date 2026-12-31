@@ -297,12 +297,21 @@ function drawSetup(){
     else if(s.id==="kosha")body=`
       <label class="fld"><span>사업자등록번호</span><input type="text" name="ks_bizno" inputmode="numeric" value="${esc((a.sites.kosha||{}).bizno)}" placeholder="000-00-00000">
         <small>사업자 탭 → 안전보건공단 로그인 공동인증서(KSign 창). 사업자용 공동인증서로 들어갑니다.</small></label>`;
+    else if(s.id==="hometax")body=`<small>공동인증서로 로그인만 합니다. 발급·신고는 창에서 직접 하세요.</small>`;
+    else if(s.id==="insure4")body=`<small>4insure.or.kr 사업장 회원으로 들어갑니다. 사이트에 아이디로 먼저 로그인해 인증서를 등록해 두어야 합니다.</small>`;
+    const sc=(a.sites[s.id]||{}).cert_cn||"";
+    if(s.ready&&V.certs.length)body+=`
+      <label class="fld"><span>이 사이트에 쓸 인증서</span><select name="sc_${s.id}" class="sc"><option value="">위에서 고른 인증서</option>
+        ${V.certs.map(c=>`<option value="${esc(c.cn)}"${c.cn===sc?" selected":""}>${esc(c.cn)} · ${esc(c.issuer)}</option>`).join("")}</select></label>
+      <label class="fld scpw"><span>그 인증서의 비밀번호</span><input type="password" name="scpw_${s.id}" autocomplete="new-password"></label>`;
     return `<div class="site${on?" on":""}${s.ready?"":" soon"}" data-s="${s.id}"><label><input type="checkbox" name="site_${s.id}"${on?" checked":""}>${esc(s.org)} ${esc(s.short)}${s.ready?"":" (준비 중)"}</label>
       ${body?`<div class="body">${body}</div>`:""}</div>`}).join("")}`;
   form.querySelectorAll(".site input[type=checkbox]").forEach(c=>c.onchange=()=>c.closest(".site").classList.toggle("on",c.checked));
   const sync=()=>{const p=form.cw_mode&&form.cw_mode.value==="personal";form.querySelectorAll(".cw-biz").forEach(e=>e.style.display=p?"none":"");
     form.querySelectorAll(".cw-rrn").forEach(e=>e.style.display=p?"":"none")};
   if(form.cw_mode){form.cw_mode.onchange=sync;sync()}
+  form.querySelectorAll("select.sc").forEach(e=>{const w=e.closest(".body").querySelector(".scpw"),i=w.querySelector("input");
+    const show=()=>{w.style.display=e.value?"":"none";const c=V.certs.find(x=>x.cn===e.value);i.placeholder=c&&c.pw_saved?"저장돼 있습니다 — 바꿀 때만 입력":"인증서 비밀번호"};e.onchange=show;show()});
   const ad=document.getElementById("adddir");if(ad)ad.onclick=async()=>{V=await api("add_cert_dir");drawSetup()};
   (form.label.value?null:form.label)?.focus();
 }
@@ -315,11 +324,13 @@ document.getElementById("fsave").onclick=async()=>{
   if(sites.labor)sites.labor={bizno:f.lb_bizno.value};
   if(sites.kosha)sites.kosha={bizno:f.ks_bizno.value};
   if(sites.work24)sites.work24={kind:f.w24_kind.value,isoa_no:f.w24_isoa.value,bplc_no:f.w24_bplc.value};
-  const secrets={cert_pw:f.cert_pw.value,rrn:sites.comwel&&f.cw_mode.value==="personal"?f.cw_rrn.value:"",sitepw:sites.nps?f.np_pw.value:""};
+  const scp={};
+  Object.keys(sites).forEach(id=>{const e=f["sc_"+id];if(!e)return;sites[id].cert_cn=e.value;if(e.value)scp[id]=f["scpw_"+id].value});
+  const secrets={site_cert_pw:scp,cert_pw:f.cert_pw.value,rrn:sites.comwel&&f.cw_mode.value==="personal"?f.cw_rrn.value:"",sitepw:sites.nps?f.np_pw.value:""};
   const body={id:cur,label:f.label.value,cert_cn:f.cert_cn?f.cert_cn.value:"",sites,secrets};
   msg("저장하는 중…",true);
   let r;try{r=await api("setup_save",body)}catch(e){r={ok:false,msg:"프로그램과 연결되지 않았습니다."}}
-  finally{["cert_pw","cw_rrn","np_pw"].forEach(n=>{if(f[n])f[n].value=""});secrets.cert_pw=secrets.rrn=secrets.sitepw=""}
+  finally{secrets.site_cert_pw={};["cert_pw","cw_rrn","np_pw",...V.sites.map(s=>"scpw_"+s.id)].forEach(n=>{if(f[n])f[n].value=""});secrets.cert_pw=secrets.rrn=secrets.sitepw=""}
   if(!r.ok){msg(r.msg);return}
   V=r.view;cur=V.accounts.find(a=>a.label===body.label.trim())?.id??V.accounts.at(-1)?.id??null;drawSetup();msg(r.msg,true);refresh();
 };

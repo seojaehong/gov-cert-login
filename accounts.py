@@ -15,6 +15,7 @@ accounts.json 형식:
      }}
   ]
 }
+사이트 설정에 cert_cn 을 주면 그 사이트만 다른 인증서로 들어간다(예: 홈택스).
 사이트 설정에 port·profile·secret_id 를 주면 그 값을 쓴다(기존 창·저장 암호 이어 쓰기). 없으면 자동으로 정한다.
 """
 import json
@@ -35,6 +36,7 @@ SITES = [
     ("work24", "고용노동부", "고용24", "👶", True),
     ("labor", "노동포털", "민원", "📋", True),  # 취업규칙 신고·노사협의회 규정 제출(261122)
     ("kosha", "안전보건공단", "산업안전포털", "🦺", True),  # 사업자 공동인증서(KSign 창) — KRAS 위험성평가(261124)
+    ("insure4", "4대사회보험", "정보연계센터", "🔗", True),  # 사업장 회원 인증서 로그인만(261231). 새 사이트는 끝에 더한다 — 순서가 기본 포트다
 ]
 SITE = {s[0]: s for s in SITES}
 
@@ -158,6 +160,12 @@ def upsert(form, cert_cns):
             if len(m) != 11:
                 raise ValueError("국민연금 사업장관리번호는 11자리입니다.")
             sc["mng_no"] = m
+        if "cert_cn" in f:  # 이 사이트만 다른 인증서. 비우면 계정 인증서를 쓴다
+            if f["cert_cn"] and f["cert_cn"] not in cert_cns:
+                raise ValueError(f"{SITE[sid][2]}에 쓸 인증서를 다시 골라 주세요.")
+            sc.pop("cert_cn", None)
+            if f["cert_cn"] and f["cert_cn"] != acct["cert_cn"]:
+                sc["cert_cn"] = f["cert_cn"]
         new[sid] = sc
     acct["sites"] = new
     # 새 키는 포트를 고정해 둔다 — 계정을 지우거나 순서가 바뀌어도 다른 키의 창·포트가 흔들리지 않게

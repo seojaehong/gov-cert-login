@@ -152,6 +152,21 @@ def _click_ok(page):
           ['mousedown','mouseup','click'].forEach(t => b.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true, view: window}))); }""")
 
 
+def _cert_row(rows, cn):
+    """인증서 창 목록에서 이 인증서의 행(없으면 None). 한 사무소에 이름 앞부분이 같은 인증서가 여럿이면 앞 10글자로는 갈리지 않는다
+    (261231 — 「○○ 인천(WI)…」과 「○○ 인천(Wi)…」). 전체 CN 이 보이는 행을 먼저 찾고, 이름이 잘려 보이는 목록이면
+    앞 10글자가 같은 행이 하나일 때만 고른다. 여럿이면 엉뚱한 인증서를 고르지 않고 멈춘다."""
+    want = re.sub(r"\s+", "", cn)
+    near = rows.filter(has_text=cn[:10])
+    n = near.count()
+    for i in range(n):
+        if want in re.sub(r"\s+", "", near.nth(i).evaluate("e => e.outerHTML")):
+            return near.nth(i)
+    if n > 1:
+        raise RuntimeError(f"이름이 비슷한 인증서가 {n}개라 고르지 못했습니다. 인증서 창에서 직접 골라 주세요.")
+    return near.first if n else None
+
+
 def _fill_xwup(page, cert, pw):
     """AnySign 웹 인증서 창(xwup).
 
@@ -166,9 +181,9 @@ def _fill_xwup(page, cert, pw):
         page.screenshot(path=os.path.join(_logs(), "xwup_fail.png"))
         raise
     time.sleep(2)
-    row = page.locator("#xwup_cert_table tbody tr").filter(has_text=cert["cn"][:10])
-    if row.count():
-        row.first.click()
+    row = _cert_row(page.locator("#xwup_cert_table tbody tr"), cert["cn"])
+    if row:
+        row.click()
         if pw is None:
             print("[dry] 브라우저 저장소에 인증서 있음 → 목록 선택 경로")
             return
@@ -688,10 +703,10 @@ def login_labor(page, site_cfg, cert, pw):
                     print("로그인 후 주소:", page.url[:80])
                     return True
             return False
-    row =fr.locator("#dataTable tbody tr").filter(has_text=cert["cn"][:10])
-    if not row.count():
+    row = _cert_row(fr.locator("#dataTable tbody tr"), cert["cn"])
+    if not row:
         raise RuntimeError("인증서 창 목록에 이 인증서가 없습니다.")
-    row.first.click()
+    row.click()
     if pw is None:
         print("[dry] 인증서 창·목록 선택까지 확인")
         return False
@@ -879,8 +894,38 @@ def login_hometax(page, site_cfg, cert, pw):
     return False
 
 
-SITES ={"comwel": login_comwel, "nps": login_nps, "nhis": login_nhis, "hsfms": login_hsfms, "work24": login_work24,
-        "labor": login_labor, "kosha": login_kosha, "hometax": login_hometax}
+INSURE4_LOGIN = "https://www.4insure.or.kr/pbiz/mjon/processIdPswdLgnView.do?isInstall=1"
+
+
+def login_insure4(page, site_cfg, cert, pw):
+    """4대사회보험 정보연계센터(4insure.or.kr) 사업장 회원 — 「공동인증서 인증」(#btnCertLgn1) → AnySign4PC 인증서 창(261231).
+    사이트에서 인증서를 먼저 등록해 둔 회원만 들어간다. 로그인만 한다 — 신고 제출은 하지 않는다."""
+    _ensure_anysign()  # 페이지가 열릴 때 데몬을 찾으므로 goto 전에
+    page.goto(INSURE4_LOGIN, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(3000)
+    if _work24_logged_in(page):
+        return True
+    _ensure_anysign()
+    page.click("#btnCertLgn1")
+    _fill_xwup(page, cert, pw)
+    if pw is None:
+        return False
+    told = False
+    n = 0
+    while n < (200 if told else 25):  # 약관 재동의가 뜨면 최대 5분 기다린다
+        n += 1
+        page.wait_for_timeout(1500)
+        if _work24_logged_in(page):
+            return True
+        if not told and "updateTrsmAgreYmdView" in page.url:
+            told = True
+            print("▶ 이용약관 재동의 화면입니다. 내용을 읽고 창에서 직접 동의해 주세요(최대 5분 기다립니다).", flush=True)
+    print("로그인 뒤 화면 안내:", page.evaluate("() => { const e = document.querySelector('.swal2-popup'); return e ? e.innerText.slice(0, 200) : '없음'; }"))
+    return False
+
+
+SITES = {"comwel": login_comwel, "nps": login_nps, "nhis": login_nhis, "hsfms": login_hsfms, "work24": login_work24,
+        "labor": login_labor, "kosha": login_kosha, "hometax": login_hometax, "insure4": login_insure4}
 
 
 def _port_alive(port):
@@ -964,7 +1009,7 @@ def login(target, cert_idx, keep, dry=False, restart=False):
                                                         ignore_default_args=["--disable-extensions"],  # 프로필에 올린 확장(4대보험 처리결과 등)이 돌게 — Playwright 기본값은 확장 끔(261128)
                                                         viewport={"width": 1400, "height": 900},
                                                         args=["--remote-debugging-port=" + port]  # 로그인 뒤 다른 스크립트가 connect_over_cdp 로 붙는다
-                                                        + (["--disable-features=LocalNetworkAccessChecks"] if site in ("nhis", "hsfms", "labor", "kosha", "hometax") else []))  # 보안모듈 데몬(127.0.0.1) 접속 허용 — 건보 261103, 노동포털 MagicLine4NX 261122
+                                                        + (["--disable-features=LocalNetworkAccessChecks"] if site in ("nhis", "hsfms", "labor", "kosha", "hometax", "insure4") else []))  # 보안모듈 데몬(127.0.0.1) 접속 허용 — 건보 261103, 노동포털 MagicLine4NX 261122
         try:
             ctx = _open()
         except Exception as e:  # noqa: BLE001 — 남은 크롬이 프로필을 쥐고 있던 경우 한 번만 다시 연다

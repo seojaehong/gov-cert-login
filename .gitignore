@@ -19,6 +19,7 @@
 !version.py
 !tests/
 !tests/test_setup.py
+!tests/test_site_cert.py
 !tests/test_stale_profile.py
 !tests/test_logkeep_version.py
 !tests/test_anysign.py
