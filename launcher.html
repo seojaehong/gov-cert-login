@@ -30,55 +30,51 @@ body{background:var(--desk);font-family:"Pretendard Variable",Pretendard,"Malgun
 .win:hover{background:#E3E6EC}.win.x:hover{background:#E5484D;color:#fff}
 .win:focus-visible{outline:2px solid var(--mod)}
 
-main{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:22px;padding:26px 26px 22px;min-height:0}
+main{display:grid;grid-template-columns:minmax(0,1fr) 248px;gap:16px;padding:16px;min-height:0}
 
-/* 키보드 본체 */
-.deck{--rowname:84px;align-self:center;min-width:0;background:linear-gradient(180deg,var(--case-a),var(--case-b));border-radius:26px;padding:16px 18px 18px;
-  box-shadow:0 28px 50px -30px rgba(25,32,48,.6),inset 0 1px 0 rgba(255,255,255,.7),inset 0 -2px 0 rgba(0,0,0,.08)}
-.engrave{font-size:12px;font-weight:600;color:#5E6676;text-shadow:0 1px 0 rgba(255,255,255,.65)}
-.cols{display:grid;grid-template-columns:var(--rowname) repeat(var(--n),minmax(0,1fr));gap:12px;padding:0 10px 8px}
-.cols span{padding-left:4px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.plate{background:var(--plate);border-radius:16px;padding:12px 10px;box-shadow:inset 0 2px 6px rgba(0,0,0,.18)}
-.row{display:grid;grid-template-columns:var(--rowname) repeat(var(--n),minmax(0,1fr));gap:12px;align-items:stretch}
-.gap{aspect-ratio:1/0.92}
-.key.soon{cursor:default}
-.key.soon .cap{background:repeating-linear-gradient(135deg,#F4F5F7 0 8px,#EEF0F3 8px 16px)}
-.key.soon .name{color:#7D8595}
-.key.soon:active{padding-bottom:8px;transform:none}
-.key.picked .cap{outline:3px solid var(--mod);outline-offset:-3px}
+/* 키보드 본체 — 계정마다 가진 키만 채운다. 키가 많으면 줄을 바꾸고, 창보다 길면 안에서 스크롤한다 */
+.deck{min-width:0;min-height:0;max-height:100%;align-self:start;overflow:auto;background:linear-gradient(180deg,var(--case-a),var(--case-b));border-radius:20px;padding:14px;
+  box-shadow:0 18px 30px -24px rgba(25,32,48,.5),inset 0 1px 0 rgba(255,255,255,.7),inset 0 -2px 0 rgba(0,0,0,.08);
+  scrollbar-width:thin;scrollbar-color:#8F97A5 transparent}
+.acct+.acct{margin-top:16px}
+.ahead{display:flex;align-items:center;gap:8px;min-height:28px;padding:0 2px 0 6px;margin-bottom:6px}
+.ahead h2{margin:0;min-width:0;font-size:15px;font-weight:700;color:#2C3444;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ahead .n{flex:none;font-size:13px;color:#4F586A}
+.rowall{all:unset;flex:none;margin-left:auto;cursor:pointer;font-size:13px;font-weight:650;color:#2238A8;border-radius:8px;padding:5px 10px}
+.rowall:hover{background:rgba(255,255,255,.55)}.rowall:focus-visible{outline:2px solid var(--mod)}
+.keys{display:grid;grid-template-columns:repeat(auto-fill,minmax(164px,1fr));gap:10px}
 .allbtn{all:unset;cursor:pointer;font-size:13px;font-weight:650;color:#fff;background:var(--mod);border-radius:8px;padding:6px 12px}
 .allbtn:hover{background:#3A57E6}.allbtn:focus-visible{outline:2px solid #8EA6FF;outline-offset:2px}
-.row+.row{margin-top:12px}
-.rowname{display:flex;align-items:center;justify-content:flex-end;padding-right:4px;min-width:0;text-align:right;word-break:keep-all;overflow:hidden}
 
-.key{all:unset;position:relative;aspect-ratio:1/0.92;min-width:0;container-type:inline-size;border-radius:14px;background:var(--cap-side);padding-bottom:8px;cursor:pointer;
-  transition:padding-bottom .07s ease, transform .07s ease}
-.key::after{content:"";position:absolute;left:10%;right:10%;bottom:-6px;height:14px;border-radius:50%;filter:blur(9px);opacity:0;transition:opacity .4s}
-.key.on::after{background:var(--on);opacity:.85}
-.key.busy::after{background:var(--busy);opacity:.7;animation:pulse 1.4s ease-in-out infinite}
-.cap{position:relative;z-index:1;height:100%;border-radius:12px;background:linear-gradient(180deg,var(--cap),var(--cap-b));
-  box-shadow:inset 0 -3px 0 rgba(0,0,0,.04),inset 0 1px 0 #fff;padding:clamp(8px,10cqi,12px) clamp(9px,11cqi,13px) clamp(7px,9cqi,11px);display:flex;flex-direction:column}
-.emo{font-size:clamp(18px,22cqi,30px);line-height:1;font-family:"Segoe UI Emoji","Apple Color Emoji",sans-serif}
-.num{position:absolute;top:10px;right:12px;font-size:12px;font-weight:600;color:#A0A7B4}
-.name{flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:clamp(11px,15cqi,22px);font-weight:750;letter-spacing:-.02em;line-height:1.15;margin-top:auto}
-.stat{display:flex;align-items:center;gap:6px;margin-top:clamp(3px,5cqi,8px);font-size:12px;color:var(--mute);min-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.key{all:unset;box-sizing:border-box;min-width:0;height:92px;border-radius:14px;background:var(--cap-side);padding-bottom:6px;cursor:pointer;
+  transition:padding-bottom .07s ease,transform .07s ease,background .3s}
+.key.on{background:#7CCFA0}.key.busy{background:#E9C888}
+.cap{position:relative;box-sizing:border-box;height:100%;border-radius:12px;background:linear-gradient(180deg,var(--cap),var(--cap-b));
+  box-shadow:inset 0 1px 0 #fff;padding:0 12px;display:grid;grid-template-columns:28px minmax(0,1fr);column-gap:10px;align-items:center}
+.emo{font-size:25px;line-height:1;font-family:"Segoe UI Emoji","Apple Color Emoji",sans-serif}
+.txt{min-width:0;line-height:1.3}
+.txt>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.org{font-size:12px;color:#5E6676;padding-right:14px}
+.name{font-size:16px;font-weight:750;letter-spacing:-.02em}
+.num{position:absolute;top:7px;right:10px;font-size:12px;font-weight:600;color:#6B7385}
+.stat{display:flex;align-items:center;gap:6px;margin-top:3px;font-size:12.5px;color:#5E6676}
+.stat span:last-child{overflow:hidden;text-overflow:ellipsis}
 .led{width:8px;height:8px;border-radius:50%;background:var(--off);flex:none}
-.on .led{background:var(--on)} .busy .led{background:var(--busy)}
-.on .stat{color:#167A47;font-weight:600}
+.on .led{background:var(--on)} .busy .led{background:var(--busy);animation:pulse 1.4s ease-in-out infinite}
+.on .stat{color:#167A47;font-weight:600} .busy .stat{color:#7A5200;font-weight:600}
 .key:hover .cap{background:linear-gradient(180deg,#fff,#F7F8FA)}
-.key:active,.key.pressed{padding-bottom:2px;transform:translateY(6px)}
+.key:active,.key.pressed{padding-bottom:2px;transform:translateY(4px)}
 .key:focus-visible .cap{outline:3px solid #8EA6FF;outline-offset:2px}
-
-.key.mod{background:var(--mod-side)}
-.key.mod .cap{background:linear-gradient(180deg,#4562EE,var(--mod));box-shadow:inset 0 1px 0 rgba(255,255,255,.25);color:#fff}
-.key.mod:hover .cap{background:linear-gradient(180deg,#5370F2,#3651DE)}
-.key.mod .name{font-size:clamp(11px,14cqi,17px);font-weight:700}
-.key.mod .stat{color:#C9D3FF}
-.key.mod .num{color:#AFC0FF}
+.key.picked .cap{outline:3px solid var(--mod);outline-offset:-3px}
+.key.soon{cursor:default}
+.key.soon .cap{background:repeating-linear-gradient(135deg,#F4F5F7 0 8px,#EEF0F3 8px 16px)}
+.key.soon .name{color:#6B7385}
+.key.soon:active{padding-bottom:6px;transform:none}
 
 /* 오른쪽 기록 */
-aside{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px 18px 14px;display:flex;flex-direction:column;min-height:0}
+aside{background:#fff;border:1px solid var(--line);border-radius:20px;padding:16px 16px 14px;display:flex;flex-direction:column;min-height:0}
 aside h2{margin:0 0 4px;font-size:14px;font-weight:700}
+.hint,.keys-help{word-break:keep-all}
 .hint{margin:0 0 14px;font-size:12.5px;line-height:1.55;color:var(--mute)}
 .meter{display:flex;gap:4px;margin-bottom:16px}
 .meter i{flex:1;height:6px;border-radius:3px;background:#E6E9EE}
@@ -158,15 +154,14 @@ kbd{font:inherit;font-weight:600;background:#F1F3F6;border:1px solid #DDE1E7;bor
     <div><button class="btn pri" onclick="openSetup()">계정 등록하기</button></div>
   </section>
   <section class="deck" aria-label="로그인 키">
-    <div class="cols engrave" id="cols"></div>
-    <div class="plate" id="plate"></div>
+    <div id="plate"></div>
   </section>
   <aside>
     <h2>지금 상태</h2>
     <p class="hint">키를 누르면 그 계정 전용 크롬 창이 열립니다. 창마다 따로 로그인되므로 서로 끊지 않습니다.</p>
     <div class="meter" id="meter"></div>
     <ol id="log"></ol>
-    <div class="keys-help">숫자 키로 누를 수 있습니다. 여러 숫자를 잇달아 누르면(예 <kbd>1</kbd><kbd>4</kbd>) 함께 열리고, <kbd>0</kbd> 은 전체입니다.</div>
+    <div class="keys-help">번호가 적힌 키는 숫자 키로도 누를 수 있습니다. 여러 숫자를 잇달아 누르면(예 <kbd>1</kbd><kbd>4</kbd>) 함께 열리고, <kbd>0</kbd> 은 전체입니다.</div>
   </aside>
 </main>
 <div class="veil" id="veil">
@@ -193,27 +188,26 @@ let S=null,last="",tt;
 function api(n,...a){return window.pywebview?window.pywebview.api[n](...a):Promise.reject()}
 function toast(m){toastEl.textContent=m;toastEl.classList.add("show");clearTimeout(tt);tt=setTimeout(()=>toastEl.classList.remove("show"),2600)}
 function build(){
+  const deck=document.querySelector(".deck"),top=deck.scrollTop,had=plate.contains(document.activeElement)?document.activeElement.dataset:null;
   plate.innerHTML="";NUM={};let n=0;
-  document.querySelector(".deck").style.setProperty("--n",S.cols.length+1);
-  document.getElementById("cols").innerHTML="<span></span>"+S.cols.map(c=>`<span>${c.org}</span>`).join("")+"<span>조합</span>";
   S.rows.forEach(row=>{
-    const r=document.createElement("div");r.className="row";
-    r.innerHTML=`<div class="rowname engrave">${row.label}</div>`;
-    row.cells.forEach(k=>{
-      if(!k){const g=document.createElement("div");g.className="gap";r.append(g);return}
-      const v=S.keys[k],b=document.createElement("button");
-      if(v.ready)NUM[++n]=k;
+    const mine=row.cells.filter(Boolean),ready=mine.filter(k=>S.keys[k].ready);
+    const g=document.createElement("section");g.className="acct";g.setAttribute("aria-label",row.label);
+    g.innerHTML=`<div class="ahead"><h2>${esc(row.label)}</h2><span class="n">${ready.filter(k=>S.keys[k].state==="on").length} / ${ready.length}</span></div><div class="keys"></div>`;
+    if(ready.length>1){const m=document.createElement("button");m.className="rowall";m.dataset.all=row.id;m.textContent="모두 열기";
+      m.setAttribute("aria-label",`${row.label} 계정 모두 열기`);m.onclick=()=>pressMany(ready);g.firstChild.append(m)}
+    mine.forEach(k=>{
+      const v=S.keys[k],b=document.createElement("button"),note=v.ready?v.note:"준비 중";
+      const no=v.ready&&n<9?++n:0;if(no)NUM[no]=k;  // 숫자 키는 한 자리만 받는다 — 열째부터는 번호를 적지 않는다
       b.className="key "+(v.ready?v.state:"soon");b.dataset.k=k;b.disabled=!v.ready;
-      b.setAttribute("aria-label",`${v.org} ${row.label} 로그인, ${v.ready?v.note:"준비 중"}`);
-      b.innerHTML=`<div class="cap"><span class="emo" aria-hidden="true">${v.emo}</span>${v.ready?`<span class="num">${n}</span>`:""}<div class="name">${v.short}</div>
-        <div class="stat"><span class="led"></span>${v.ready?v.note+(v.state!=="off"&&v.since?` · ${v.since}`:""):"준비 중"}</div></div>`;
-      b.onclick=()=>pressMany([k]);r.append(b)});
-    const ready=row.cells.filter(k=>k&&S.keys[k].ready);
-    const m=document.createElement("button");m.className="key mod";
-    m.setAttribute("aria-label",`${row.label} 계정 모두 열기`);
-    m.innerHTML=`<div class="cap"><span class="emo" aria-hidden="true">⚡</span><div class="name">모두 열기</div><div class="stat">${ready.length}개</div></div>`;
-    m.onclick=()=>pressMany(ready);r.append(m);
-    plate.append(r)});
+      b.title=`${v.org} ${v.short}\n${note}${v.ready&&v.state!=="off"&&v.since?` · ${v.since}`:""}`;
+      b.setAttribute("aria-label",`${v.org} ${v.short} ${row.label} 로그인, ${note}`);
+      b.innerHTML=`<div class="cap"><span class="emo" aria-hidden="true">${v.emo}</span><div class="txt"><div class="org">${v.org}</div><div class="name">${v.short}</div>
+        <div class="stat"><span class="led"></span><span>${note}${v.state==="on"&&v.since?` ${v.since}`:""}</span></div></div>${no?`<span class="num">${no}</span>`:""}</div>`;
+      b.onclick=()=>pressMany([k]);g.lastChild.append(b)});
+    plate.append(g)});
+  deck.scrollTop=top;  // 상태가 바뀌어 다시 그려도 보던 자리와 고른 키를 지킨다
+  if(had)[...plate.querySelectorAll("button")].find(b=>had.k?b.dataset.k===had.k:b.dataset.all===had.all)?.focus({preventScroll:true});
   const ks=Object.values(S.keys).filter(v=>v.ready),on=ks.filter(v=>v.state==="on").length;
   const ub=document.getElementById("updbtn");ub.hidden=!S.update;if(S.update)ub.textContent=`새 버전 ${S.update.ver} 설치`;
   document.getElementById("count").innerHTML=`로그인 <b>${on}</b> / ${ks.length}`;
@@ -221,6 +215,7 @@ function build(){
   document.getElementById("log").innerHTML=S.log.length?S.log.map(l=>`<li><time>${l.t}</time><span>${l.msg}</span></li>`).join("")
     :'<li class="empty">아직 기록이 없습니다. 키를 눌러 로그인을 시작하세요.</li>';
 }
+function readyKeys(){return S.rows.flatMap(r=>r.cells).filter(k=>k&&S.keys[k].ready)}
 async function pressMany(ks){
   ks.forEach(k=>{const b=plate.querySelector(`[data-k="${k}"]`);if(b){b.classList.add("pressed");setTimeout(()=>b.classList.remove("pressed"),130)}});
   try{toast(ks.length===1?`${S.keys[ks[0]].org} ${S.keys[ks[0]].acct}: `+await api("launch",ks[0]):await api("launch_many",ks))}
@@ -232,13 +227,13 @@ async function refresh(){try{S=await api("state");const j=JSON.stringify(S);if(j
 let chord=[],ct;
 document.addEventListener("keydown",e=>{
   if(e.repeat||!S||veil.classList.contains("open")||/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName))return;
-  if(e.key==="0"){pressMany(Object.values(NUM));return}
+  if(e.key==="0"){pressMany(readyKeys());return}
   const k=NUM[e.key];if(!k)return;
   if(!chord.includes(k))chord.push(k);
   const b=plate.querySelector(`[data-k="${k}"]`);if(b)b.classList.add("picked");
   clearTimeout(ct);ct=setTimeout(()=>{const ks=chord;chord=[];plate.querySelectorAll(".picked").forEach(x=>x.classList.remove("picked"));pressMany(ks)},600);
 });
-document.getElementById("allbtn").onclick=()=>S&&pressMany(Object.values(NUM));
+document.getElementById("allbtn").onclick=()=>S&&pressMany(readyKeys());
 
 // ── 설정 ── 비밀값은 저장 버튼을 누를 때만 프로그램에 넘기고, 넘긴 뒤 칸을 비운다(화면·기록에 남기지 않는다)
 const veil=document.getElementById("veil"),form=document.getElementById("form"),fmsg=document.getElementById("fmsg");
