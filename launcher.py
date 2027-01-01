@@ -74,14 +74,20 @@ def _forget(deadline: float | None = None) -> None:
         secret_store.forget_key()
 
 
+def _quit() -> None:
+    """닫을 때. 헬로를 기다리는 작업이 있으면 기다리지 않는다(과정이 끝나면 열쇠도 사라진다)."""
+    _closing.set()
+    if _VAULT_LOCK.acquire(blocking=False):
+        try:
+            _forget()
+        finally:
+            _VAULT_LOCK.release()
+
+
 def _login_key() -> bytes | None:
     global _cached, _expires, _timer
     with _VAULT_LOCK:
-        status = secret_store.status()
-        if status["broken"]:
-            _forget()
-            raise secret_store.VaultBroken()
-        if not status["hello"]:
+        if not secret_store.needs_hello():
             _forget()
             return None
         if time.monotonic() >= _expires:
@@ -346,12 +352,15 @@ def _launch(k: str) -> str:
     with open(_new_run_log(k), "w", encoding="utf-8") as log:
         proc = subprocess.Popen(cmd, cwd=OUT, stdin=subprocess.PIPE if key else subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT, creationflags=NOWIN)
-    if key:
-        with proc.stdin as pipe:
-            pipe.write(base64.b64encode(key) + b"\n")
     with LOCK:
         PROCS[k] = proc
         _set(k, "busy", "창 여는 중")
+    if key:
+        try:
+            with proc.stdin as pipe:
+                pipe.write(base64.b64encode(key) + b"\n")
+        except OSError:  # 로그인 과정이 먼저 끝났다. 결과는 _poll 이 읽는다
+            _log(f"{_name(k)} 로그인 과정이 바로 끝났습니다")
     _log(f"{_name(k)} 창을 엽니다")
     return "창을 엽니다."
 
@@ -457,12 +466,7 @@ class Api:
         webview.windows[0].minimize()
 
     def close(self) -> None:
-        _closing.set()
-        if _VAULT_LOCK.acquire(blocking=False):
-            try:
-                _forget()
-            finally:
-                _VAULT_LOCK.release()
+        _quit()
         webview.windows[0].destroy()
 
 
@@ -520,5 +524,4 @@ if __name__ == "__main__":
     try:
         webview.start()
     finally:
-        _closing.set()
-        _forget()
+        _quit()

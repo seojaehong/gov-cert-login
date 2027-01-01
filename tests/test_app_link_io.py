@@ -42,7 +42,7 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gov, "certs", lambda: [])
     monkeypatch.setattr(gov.secret_store, "USED", set())
     monkeypatch.setattr(gov.secret_store, "HOME", str(home))
-    monkeypatch.setattr(gov.secret_store, "status", lambda: {"hello": False})
+    monkeypatch.setattr(gov.secret_store, "needs_hello", lambda: False)
     monkeypatch.setattr(gov.secret_store, "get", lambda _: None)
 
 
@@ -428,7 +428,7 @@ def test_vault_cancel_before_browser(fake_login: tuple[MagicMock, list], monkeyp
     notice = Mock(return_value=answer)
     unlock = Mock(side_effect=gov.secret_store.HelloCancelled())
     monkeypatch.setattr(gov.ctypes.windll.user32, "MessageBoxTimeoutW", notice)
-    monkeypatch.setattr(gov.secret_store, "status", lambda: {"hello": True})
+    monkeypatch.setattr(gov.secret_store, "needs_hello", lambda: True)
     monkeypatch.setattr(gov.secret_store, "unlock", unlock)
     assert not gov.login(KID, None, False)
     assert events[-1][1:3] == ("failed", "no_password")
@@ -446,7 +446,7 @@ def test_vault_pipe_no_prompt(fake_login: tuple[MagicMock, list], monkeypatch: p
     use, notice = Mock(), Mock()
     monkeypatch.setattr(sys, "stdin", Mock(buffer=io.BytesIO(line + b"\n")))
     monkeypatch.setattr(gov, "_hello_notice", notice)
-    monkeypatch.setattr(gov.secret_store, "status", lambda: {"hello": True})
+    monkeypatch.setattr(gov.secret_store, "needs_hello", lambda: True)
     monkeypatch.setattr(gov.secret_store, "use_key", use)
     monkeypatch.setitem(gov.SITES, "nps", lambda *_: True)
     assert gov.login(KID, None, False, vault_key_stdin=True) is valid

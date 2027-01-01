@@ -714,16 +714,149 @@ def test_partial_v1_preserves_every_byte_and_uses_readable_entries(rig: Rig) -> 
 
 def test_unreadable_v1_entry_does_not_block_saving(rig: Rig) -> None:
     s, f = rig.store, rig.files
-    write_v1(rig.home, {CN: PASSWORD}, bad=RRN)
-    bad = json.loads(f.legacy.read_bytes())[RRN]
+    original = write_v1(rig.home, {CN: PASSWORD}, bad=RRN)
     s.put(SITE, NEW)
-    assert json.loads(f.legacy.read_bytes()) == {RRN: bad}
+    assert f.legacy.read_bytes() == original
     rig.cold()
     assert s.get(CN) == PASSWORD and s.get(SITE) == NEW and s.has(RRN)
+    with pytest.raises(s.VaultError):
+        s.get(RRN)
     s.put(CN, NEW)
-    assert s.get(CN) == NEW
+    assert s.get(CN) == NEW  # the kept v1 file must not win again
+    f.fail_replace = True
+    with pytest.raises(s.VaultError):
+        s.put(RRN, VALUES[RRN])
+    f.fail_replace = False
+    assert f.legacy.read_bytes() == original
     s.put(RRN, VALUES[RRN])
-    assert not f.legacy.exists() and s.get(RRN) == VALUES[RRN]
+    assert s.get(RRN) == VALUES[RRN] and s.get(CN) == NEW and not f.legacy.exists()
+
+
+@pytest.mark.parametrize("entry", ["get", "put"])
+def test_v1_saved_by_old_version_during_migration_survives(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    s, f = rig.store, rig.files
+    write_v1(rig.home, {CN: PASSWORD})
+    real = os.replace
+
+    def replace(src: str, dst: str, **kwargs: object) -> None:
+        real(src, dst, **kwargs)
+        monkeypatch.setattr(os, "replace", real)
+        write_v1(rig.home, {CN: NEW, RRN: VALUES[RRN]})  # old program saves right here
+
+    monkeypatch.setattr(os, "replace", replace)
+    if entry == "get":
+        s.get(CN)
+    else:
+        s.put(SITE, NEW)
+    assert f.legacy.exists()
+    rig.cold()
+    assert s.get(CN) == NEW and s.get(RRN) == VALUES[RRN] and not f.legacy.exists()
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_interrupt_right_after_replace_keeps_vault(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    s = rig.store
+    if on:
+        s.put(CN, PASSWORD)
+    else:
+        rig.enable()
+    real = os.replace
+
+    def replace(src: str, dst: str, **kwargs: object) -> None:
+        real(src, dst, **kwargs)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        s.set_hello(on)
+    monkeypatch.setattr(os, "replace", real)
+    rig.cold()
+    assert s.get(CN) == PASSWORD and not s.status()["broken"]
+
+
+@pytest.mark.parametrize("state", ["locked", "malformed"])
+def test_bad_v1_file_does_not_block_vault(rig: Rig, state: str) -> None:
+    s, f = rig.store, rig.files
+    s.put(CN, PASSWORD)
+    original = write_v1(rig.home, {SITE: NEW}) if state == "locked" else b"{broken"
+    f.legacy.write_bytes(original)
+    if state == "locked":
+        import win32con
+        import win32file
+        handle = win32file.CreateFile(str(f.legacy), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
+        assert s.get(CN) == PASSWORD
+        handle.Close()
+        assert s.get(SITE) == NEW and not f.legacy.exists()
+    else:
+        assert s.get(CN) == PASSWORD and s.has(CN)
+        s.put(SITE, NEW)
+        assert s.get(SITE) == NEW and f.legacy.read_bytes() == original
+
+
+def test_busy_chip_still_reads_unmoved_v1(rig: Rig) -> None:
+    s = rig.store
+    s.put(CN, PASSWORD)
+    original = write_v1(rig.home, {SITE: NEW})
+    rig.chip.busy = "QA busy"
+    assert s.get(SITE) == NEW and rig.files.legacy.read_bytes() == original
+
+
+def test_lost_hello_key_is_reported_broken(rig: Rig) -> None:
+    rig.enable()
+    rig.hello.keys.clear()
+    with pytest.raises(rig.store.VaultBroken):
+        rig.store.get(CN)
+    assert rig.store.status()["broken"] is True
+
+
+def test_waiting_for_hello_does_not_block_others(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    rig.enable()
+    s = rig.store
+    key = s.unlock()
+    rig.cold()
+    entered, release = threading.Event(), threading.Event()
+    sign = rig.hello.sign
+
+    def wait(name: str, challenge: bytes) -> bytes:
+        entered.set()
+        assert release.wait(10)
+        return sign(name, challenge)
+
+    monkeypatch.setattr(rig.hello, "sign", wait)
+    monkeypatch.setattr(s, "LOCK_WAIT", 2)
+    waiter = threading.Thread(target=s.unlock, daemon=True)
+    waiter.start()
+    assert entered.wait(5)
+    try:
+        s.use_key(key)
+        assert s.get(CN) == PASSWORD
+        s.put(SITE, NEW)
+    finally:
+        release.set()
+        waiter.join(5)
+    assert s.get(SITE) == NEW
+
+
+def test_unanswered_hello_returns(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    s = rig.store
+    hello = s._Hello()
+
+    async def never(*_: object) -> bytes:
+        await asyncio.sleep(3)
+        return b""
+
+    monkeypatch.setattr(hello, "_request", never)
+    monkeypatch.setattr(s, "HELLO_WAIT", 0.2)
+    started = time.monotonic()
+    with pytest.raises(s.HelloCancelled):
+        hello.sign("QA", b"x" * 32)
+    assert time.monotonic() - started < 2
 
 
 @pytest.mark.parametrize("on", [False, True])

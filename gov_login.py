@@ -28,6 +28,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
+import pywintypes
 import accounts
 import app_link
 from app_link import _chrome_procs, _profile_pids
@@ -1192,7 +1193,7 @@ def _stdin_key() -> bytes:
         if len(key) != 32:
             raise ValueError
         return key
-    except (ValueError, OSError):
+    except (ValueError, OSError, pywintypes.error):
         raise secret_store.VaultError("보관함 열쇠를 전달받지 못했습니다.") from None
 
 
@@ -1215,7 +1216,7 @@ def _prepare_vault(from_stdin: bool) -> None:
         except secret_store.VaultError:
             secret_store.forget_key()
             print("보관함 열쇠가 바뀌어 다시 확인합니다.")
-    if secret_store.status()["hello"]:
+    if secret_store.needs_hello():
         _hello_notice()
         secret_store.use_key(secret_store.unlock())
 
@@ -1281,8 +1282,7 @@ def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bo
     progress.reason = "no_certificate"
     cert = _pick_cert(site_cfg, cert_idx)
     progress.reason = "no_password"
-    if not dry:
-        _prepare_vault(vault_key_stdin)
+    _prepare_vault(vault_key_stdin)  # 토탈 개인 탭은 --dry 도 저장된 값을 읽는다
     pw = None if dry else _secret(cert["cn"])
     progress.reason = "no_chrome"
     print(time.strftime("%Y-%m-%d %H:%M:%S"), f"공단 로그인 {__version__}", "시작", target, "포트", port)
@@ -1313,12 +1313,12 @@ def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bo
                                          d.dismiss() if (d.type == "confirm" and "키보드보안" in d.message) else d.accept()))
             try:
                 ok = SITES[site](page, site_cfg, cert, pw)
-            except secret_store.VaultError:
-                raise
             except BaseException as e:  # noqa: BLE001 — 예외여도 창을 남기고 사유를 파일로 남긴다
                 ok = False
                 if isinstance(e, (TimeoutError, PlaywrightTimeout)):
                     progress.reason = "timeout"
+                elif isinstance(e, secret_store.VaultError):
+                    progress.reason = "no_password"
                 msgs.append("예외: " + type(e).__name__ + " " + _hide(str(e))[:300])
                 try:
                     page.screenshot(path=logkeep.stamped(_logs(), "fail", tag, "png"))
