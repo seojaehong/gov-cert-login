@@ -11,11 +11,13 @@
 import argparse
 import base64
 import builtins
+import ctypes
 import getpass
 import json
 import os
 import re
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -26,6 +28,7 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
+import pywintypes
 import accounts
 import app_link
 from app_link import _chrome_procs, _profile_pids
@@ -391,6 +394,8 @@ def login_comwel(page, site_cfg, cert, pw):
         page.click("label[for=mf_wfm_content_chkAgreeRgno1_input_0]")
         page.focus("#mf_wfm_content_rgno1_1")
         rrn = _rrn(site_cfg.get("_site"))
+        if rrn:  # 화면에는 두 칸으로 나눠 넣으므로 조각도 기록에서 가린다
+            secret_store.USED.update((rrn[:6], rrn[6:]))
         manual = not rrn
         if rrn:  # 사용자가 store-rrn 으로 저장해 둔 값(DPAPI) — 화면·로그에 찍지 않는다
             page.keyboard.type(rrn[:6], delay=40)
@@ -527,6 +532,8 @@ def login_nps(page, site_cfg, cert, pw):
                 .locator("button:has-text('확인'), a:has-text('확인')").first.click()
         else:
             manual = True
+    except secret_store.VaultError:
+        raise
     except Exception:  # noqa: BLE001 — 창이 안 뜨는 계정이면 그냥 진행
         pass
     with _waiting_user(manual):
@@ -1179,21 +1186,100 @@ def print(*args, **kw):  # noqa: A001 — 이 파일의 모든 출력은 실행 
     builtins.print(*(_hide(str(a)) for a in args), **kw)
 
 
-def login(target: str, cert_idx: int | None, keep: bool, dry: bool = False, restart: bool = False) -> bool:
+def _stdin_key() -> bytes:
+    try:
+        if sys.stdin is None:
+            with os.fdopen(app_link._pipe(0), "rb") as stream:
+                line = stream.readline(47)
+        else:
+            line = sys.stdin.buffer.readline(47)
+        key = base64.b64decode(line.removesuffix(b"\n").removesuffix(b"\r"), validate=True)
+        if len(key) != 32:
+            raise ValueError
+        return key
+    except (ValueError, OSError, pywintypes.error):
+        raise secret_store.VaultError("보관함 열쇠를 전달받지 못했습니다.") from None
+
+
+def _hello_notice() -> None:
+    answer = ctypes.windll.user32.MessageBoxTimeoutW(
+        None, "저장된 비밀번호를 쓰려면 윈도우 헬로 확인이 필요합니다.",
+        "공단 로그인", 0x40000 | 0x40 | 1, 0, 120_000)
+    if answer != 1:
+        raise secret_store.HelloCancelled()
+
+
+def _prepare_vault(from_stdin: bool) -> None:
+    if from_stdin:
+        key = _stdin_key()
+        try:
+            secret_store.use_key(key)
+            return
+        except secret_store.VaultBroken:
+            raise
+        except secret_store.VaultError:
+            secret_store.forget_key()
+            print("보관함 열쇠가 바뀌어 다시 확인합니다.")
+    if secret_store.needs_hello():
+        _hello_notice()
+        secret_store.use_key(secret_store.unlock())
+
+
+def _vault_check(from_stdin: bool) -> bool:
+    original = secret_store.HOME
+    chip = None
+    ok = False
+    try:
+        with tempfile.TemporaryDirectory() as home:
+            secret_store.HOME = home
+            key = _stdin_key() if from_stdin else None
+            with secret_store._locked():
+                h, _ = secret_store._new({"probe": "synthetic"}, False, key)
+            chip = h["chip"]
+            if key is not None:
+                secret_store.use_key(key)
+            ok = secret_store.get("probe") == "synthetic"
+    except (secret_store.VaultError, OSError):
+        ok = False
+    finally:
+        secret_store.forget_key()
+        secret_store.USED.discard("synthetic")
+        secret_store.HOME = original
+        if chip:
+            try:
+                secret_store.CHIP.delete(chip["kind"], chip["name"])
+            except (OSError, KeyError):
+                print("Temporary key cleanup failed", file=sys.stderr)
+                ok = False
+    print("chip", chip["kind"] if chip else "unavailable")
+    print("roundtrip", "ok" if ok else "failed")
+    packages = secret_store.HELLO.packages()
+    print("hello_packages", packages)
+    return ok and packages
+
+
+def login(target: str, cert_idx: int | None, keep: bool, dry: bool = False, restart: bool = False,
+          vault_key_stdin: bool = False) -> bool:
     progress = _Progress(None if dry else target)
     token = _progress.set(progress)
     ok = False
     try:
         progress.mark("starting", first=True)
-        ok = _login(target, cert_idx, keep, dry, restart, progress)
+        ok = _login(target, cert_idx, keep, dry, restart, progress, vault_key_stdin)
         return ok
+    except secret_store.VaultError as exc:
+        progress.reason = "no_password"
+        print(str(exc))
+        return False
     finally:
+        secret_store.forget_key()
         _numbers.clear()
         progress.mark("done" if ok else "failed")
         _progress.reset(token)
 
 
-def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bool, progress: _Progress) -> bool:
+def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bool, progress: _Progress,
+           vault_key_stdin: bool = False) -> bool:
     site, site_cfg, profile, port, tag = _resolve(target)
     for field in ("mng_no", "bizno"):
         if digits := accounts._digits(site_cfg.get(field)):
@@ -1201,6 +1287,8 @@ def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bo
     progress.reason = "no_certificate"
     cert = _pick_cert(site_cfg, cert_idx)
     progress.reason = "no_password"
+    if not dry or site == "comwel":  # 토탈 개인 탭은 --dry 도 저장된 값을 읽는다
+        _prepare_vault(vault_key_stdin)
     pw = None if dry else _secret(cert["cn"])
     progress.reason = "no_chrome"
     print(time.strftime("%Y-%m-%d %H:%M:%S"), f"공단 로그인 {__version__}", "시작", target, "포트", port)
@@ -1235,12 +1323,15 @@ def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bo
                 ok = False
                 if isinstance(e, (TimeoutError, PlaywrightTimeout)):
                     progress.reason = "timeout"
+                elif isinstance(e, secret_store.VaultError):
+                    progress.reason = "no_password"
                 msgs.append("예외: " + type(e).__name__ + " " + _hide(str(e))[:300])
                 try:
                     page.screenshot(path=logkeep.stamped(_logs(), "fail", tag, "png"))
                 except Exception:  # noqa: BLE001
                     pass
             pw = None
+            secret_store.forget_key()
             expires = cert.get("not_after") or "?"
             if (not ok and progress.reason == "login_failed" and expires != "?"
                     and expires < datetime.now(timezone.utc).date().isoformat()):
@@ -1269,6 +1360,8 @@ def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bo
 
 
 if __name__ == "__main__":
+    if sys.stdout is None and "vault-check" in sys.argv:
+        sys.stdout = os.fdopen(app_link._pipe(1), "w", encoding="utf-8", buffering=1)
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("certs")
@@ -1279,13 +1372,18 @@ if __name__ == "__main__":
     sp_ = sub.add_parser("store-sitepw")
     sp_.add_argument("site", help="저장 이름(accounts.json 의 secret_id)")
     lg = sub.add_parser("login")
+    check = sub.add_parser("vault-check")
+    for parser in (lg, check):
+        parser.add_argument("--vault-key-stdin", action="store_true")
     lg.add_argument("site", help="키 id — 계정id:사이트 (accounts.json)")
     lg.add_argument("--cert", type=int)
     lg.add_argument("--keep", action="store_true")
     lg.add_argument("--dry", action="store_true", help="암호 입력 직전까지만")
     lg.add_argument("--restart", action="store_true", help="이 계정 창이 떠 있어도 닫고 다시 로그인(로그아웃된 창)")
     a = ap.parse_args()
-    if a.cmd == "certs":
+    if a.cmd == "vault-check":
+        sys.exit(0 if _vault_check(a.vault_key_stdin) else 1)
+    elif a.cmd == "certs":
         for i, c in enumerate(certs()):
             print(i, c["cn"], c["issuer"], c["not_after"])
     elif a.cmd == "store-sitepw":
@@ -1295,4 +1393,4 @@ if __name__ == "__main__":
     elif a.cmd == "store":
         store(a.idx)
     else:
-        sys.exit(0 if login(a.site, a.cert, a.keep, a.dry, a.restart) else 1)
+        sys.exit(0 if login(a.site, a.cert, a.keep, a.dry, a.restart, a.vault_key_stdin) else 1)

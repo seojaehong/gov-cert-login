@@ -23,6 +23,7 @@ if __name__ == "__main__" and len(sys.argv) >= 3 and sys.argv[1] == "--run":
     _run_script(sys.argv[2], sys.argv[3:])
     sys.exit(0)
 
+import base64
 import json
 import os
 import subprocess
@@ -55,6 +56,61 @@ def _cmd(script, *args):
 KEYS, STATE = {}, {}
 PROCS, LOG = {}, []
 LOCK = threading.RLock()  # _poll 이 잡은 채 _set→_log 가 다시 잡는다
+_VAULT_LOCK = threading.RLock()  # Independent of state polling and rendering.
+_cached: bytes | None = None
+_expires = 0.0
+_timer: threading.Timer | None = None
+_closing = threading.Event()
+
+
+def _forget(deadline: float | None = None) -> None:
+    global _cached, _expires, _timer
+    with _VAULT_LOCK:
+        if deadline is not None and deadline != _expires:
+            return
+        if _timer:
+            _timer.cancel()
+        _cached, _expires, _timer = None, 0.0, None
+        secret_store.forget_key()
+
+
+def _quit() -> None:
+    """닫을 때. 헬로를 기다리는 작업이 있으면 기다리지 않는다(과정이 끝나면 열쇠도 사라진다)."""
+    _closing.set()
+    if _VAULT_LOCK.acquire(blocking=False):
+        try:
+            _forget()
+        finally:
+            _VAULT_LOCK.release()
+
+
+def _login_key() -> bytes | None:
+    global _cached, _expires, _timer
+    with _VAULT_LOCK:
+        if not secret_store.needs_hello():
+            _forget()
+            return None
+        if time.monotonic() >= _expires:
+            _forget()
+        if _cached is not None:
+            try:
+                secret_store.use_key(_cached)
+            except secret_store.VaultError:
+                _forget()
+            finally:
+                secret_store.forget_key()
+        if _cached is None:
+            _cached = secret_store.unlock()
+        if _closing.is_set():
+            _forget()
+            raise secret_store.HelloCancelled()
+        if _timer:
+            _timer.cancel()
+        _expires = time.monotonic() + 600
+        _timer = threading.Timer(600, _forget, args=(_expires,))
+        _timer.daemon = True
+        _timer.start()
+        return _cached
 
 
 def _reload():
@@ -188,9 +244,14 @@ def _poll():
         time.sleep(6)
 
 
-def _setup_view():
+def _setup_view() -> dict:
     """설정 화면에 보낼 값 — 비밀값은 「저장됨」 여부만."""
     cs = list_certs.certs()
+    vault = secret_store.status()
+
+    def saved(name: str) -> bool:
+        return not vault["broken"] and secret_store.has(name)
+
     accts = []
     for a in accounts.load()["accounts"]:
         sites = {}
@@ -200,24 +261,25 @@ def _setup_view():
             if sid == "comwel":
                 v = {"mode": "personal" if sc.get("login_tab") == "personal" else sc.get("kind", "사무대행"),
                      "bizno": sc.get("bizno", ""), "account_hint": sc.get("account_hint", ""),
-                     "rrn_saved": secret_store.has("rrn:" + sec)}
+                     "rrn_saved": saved("rrn:" + sec)}
             elif sid in ("hsfms", "labor", "kosha"):
                 v = {"bizno": sc.get("bizno", "")}
             elif sid == "work24":
                 v = {"kind": sc.get("kind", "사무대행기관"), "isoa_no": sc.get("isoa_no", ""), "bplc_no": sc.get("bplc_no", "")}
             elif sid == "nps":
-                v = {"mng_no": sc.get("mng_no", ""), "sitepw_saved": secret_store.has("site:" + sec)}
+                v = {"mng_no": sc.get("mng_no", ""), "sitepw_saved": saved("site:" + sec)}
             v["cert_cn"] = sc.get("cert_cn", "")
             sites[sid] = v
         accts.append({"id": a["id"], "label": a.get("label", a["id"]), "cert_cn": a.get("cert_cn"),
-                      "cert_pw_saved": bool(a.get("cert_cn")) and secret_store.has(a["cert_cn"]), "sites": sites})
-    return {"certs": [{"cn": c["cn"], "issuer": c["issuer"], "not_after": c["not_after"], "pw_saved": secret_store.has(c["cn"])}
+                      "cert_pw_saved": bool(a.get("cert_cn")) and saved(a["cert_cn"]), "sites": sites})
+    return {"certs": [{"cn": c["cn"], "issuer": c["issuer"], "not_after": c["not_after"], "pw_saved": saved(c["cn"])}
                       for c in cs],
+            "vault": vault if vault["chip"] or vault["broken"] else secret_store.status(),
             "dirs": list_certs.extra_dirs(), "accounts": accts,
             "sites": [{"id": s[0], "org": s[1], "short": s[2], "ready": s[4]} for s in accounts.SITES]}
 
 
-def _setup_save(form):
+def _setup_save(form: dict) -> str:
     """설정 저장 — 계정 정보는 accounts.json, 비밀값은 DPAPI(secret_store). 비밀값은 어디에도 출력하지 않는다."""
     secrets = form.pop("secrets", {}) or {}
     cert_cns = [c["cn"] for c in list_certs.certs()]
@@ -243,14 +305,22 @@ def _setup_save(form):
     rrn = "".join(ch for ch in str(secrets.get("rrn") or "") if ch.isdigit())
     if secrets.get("rrn") and len(rrn) != 13:
         raise ValueError("주민등록번호는 13자리입니다.")
-    aid = accounts.upsert(form, cert_cns)
-    for cn, spw in pws.items():
-        secret_store.put(cn, spw)
-    sec = {k["site"]: k["secret_id"] for k in accounts.keys() if k["acct"] == aid}
-    if rrn and "comwel" in sec:
-        secret_store.put("rrn:" + sec["comwel"], rrn)
-    if secrets.get("sitepw") and "nps" in sec:
-        secret_store.put("site:" + sec["nps"], secrets["sitepw"])
+    with _VAULT_LOCK:
+        try:
+            if pws or rrn or secrets.get("sitepw"):
+                key = _login_key()
+                if key:
+                    secret_store.use_key(key)
+            aid = accounts.upsert(form, cert_cns)
+            for cn, spw in pws.items():
+                secret_store.put(cn, spw)
+            sec = {k["site"]: k["secret_id"] for k in accounts.keys() if k["acct"] == aid}
+            if rrn and "comwel" in sec:
+                secret_store.put("rrn:" + sec["comwel"], rrn)
+            if secrets.get("sitepw") and "nps" in sec:
+                secret_store.put("site:" + sec["nps"], secrets["sitepw"])
+        finally:
+            _forget()
     _reload()
     _log(f"{form['label']} 계정 설정을 저장했습니다")
     for k in accounts.keys():  # 열린 창은 바꾸기 전 인증서로 로그인돼 있다
@@ -267,17 +337,30 @@ def _new_run_log(k):
     return logkeep.stamped(OUT, "run", k, "log")
 
 
-def _launch(k):
+def _launch(k: str) -> str:
     v = KEYS[k]
     if not v["ready"]:
         return f"{v['org']} 로그인은 준비 중입니다."
     if _alive(v["port"]):
         return "이미 창이 열려 있습니다."
-    log = open(_new_run_log(k), "w", encoding="utf-8")
-    PROCS[k] = subprocess.Popen(_cmd("gov_login", "login", k, "--keep"), cwd=OUT,
+    key = _login_key()
+    if _closing.is_set() or KEYS.get(k) != v:
+        raise secret_store.HelloCancelled()
+    cmd = _cmd("gov_login", "login", k, "--keep")
+    if key:
+        cmd.append("--vault-key-stdin")
+    with open(_new_run_log(k), "w", encoding="utf-8") as log:
+        proc = subprocess.Popen(cmd, cwd=OUT, stdin=subprocess.PIPE if key else subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT, creationflags=NOWIN)
     with LOCK:
+        PROCS[k] = proc
         _set(k, "busy", "창 여는 중")
+    if key:
+        try:
+            with proc.stdin as pipe:
+                pipe.write(base64.b64encode(key) + b"\n")
+        except OSError:  # 로그인 과정이 먼저 끝났다. 결과는 _poll 이 읽는다
+            _log(f"{_name(k)} 로그인 과정이 바로 끝났습니다")
     _log(f"{_name(k)} 창을 엽니다")
     return "창을 엽니다."
 
@@ -309,18 +392,27 @@ class Api:
         import webbrowser
         webbrowser.open(version.DOWNLOAD_PAGE)
 
-    def launch(self, k):
-        return _launch(k) if k in KEYS else "알 수 없는 키입니다."
+    def launch(self, k: str) -> str:
+        try:
+            return _launch(k) if k in KEYS else "알 수 없는 키입니다."
+        except secret_store.VaultError as exc:
+            return str(exc)
 
-    def launch_many(self, ks):
+    def launch_many(self, ks: list[str]) -> str:
         """키 조합·「모두 열기」 — 보안프로그램끼리 부딪치지 않게 3초 간격으로 차례로 연다."""
         todo = [k for k in ks if k in KEYS and KEYS[k]["ready"] and not _alive(KEYS[k]["port"])]
 
-        def run():
+        def run() -> None:
             for i, k in enumerate(todo):
                 if i:
                     time.sleep(3)
-                _launch(k)
+                if _closing.is_set() or k not in KEYS:
+                    return
+                try:
+                    _launch(k)
+                except secret_store.VaultError as exc:
+                    _log(str(exc))
+                    return
         threading.Thread(target=run, daemon=True).start()
         return f"{len(todo)}개 창을 차례로 엽니다." if todo else "열 창이 없습니다(이미 열렸거나 준비 중)."
 
@@ -328,30 +420,55 @@ class Api:
     def setup_get(self):
         return _setup_view()
 
-    def setup_save(self, form):
+    def setup_save(self, form: dict) -> dict:
         try:
             _setup_save(dict(form))
             return {"ok": True, "msg": "저장했습니다. 키를 눌러 로그인해 보세요.", "view": _setup_view()}
+        except secret_store.VaultError as e:
+            return {"ok": False, "msg": str(e), "vault": secret_store.status()}
         except ValueError as e:
             return {"ok": False, "msg": str(e)}
 
-    def setup_delete(self, acct_id):
+    def set_hello(self, on: bool) -> dict:
+        with _VAULT_LOCK:
+            _forget()
+            try:
+                secret_store.set_hello(on)
+            except secret_store.VaultError as exc:
+                return {"ok": False, "msg": str(exc), "vault": secret_store.status()}
+            return {"ok": True, "vault": secret_store.status()}
+
+    def reset_vault(self) -> dict:
+        with _VAULT_LOCK:
+            _forget()
+            try:
+                secret_store.reset(only_broken=True)
+            except secret_store.VaultError as exc:
+                return {"ok": False, "msg": str(exc)}
+            except OSError:
+                return {"ok": False, "msg": "보관함을 비우지 못했습니다."}
+            return {"ok": True, "view": _setup_view()}
+
+    def setup_delete(self, acct_id: str) -> dict:
+        _forget()
         accounts.remove(acct_id)
         _reload()
         _log("계정 하나를 지웠습니다")
         return _setup_view()
 
-    def add_cert_dir(self):
+    def add_cert_dir(self) -> dict:
         """인증서가 USB·다른 폴더에 있을 때 — 폴더를 골라 settings.json 에 기억한다."""
         r = webview.windows[0].create_file_dialog(webview.FOLDER_DIALOG)
         if r:
+            _forget()
             list_certs.add_dir(r[0] if isinstance(r, (list, tuple)) else r)
         return _setup_view()
 
     def minimize(self):
         webview.windows[0].minimize()
 
-    def close(self):
+    def close(self) -> None:
+        _quit()
         webview.windows[0].destroy()
 
 
@@ -406,4 +523,7 @@ if __name__ == "__main__":
     webview.create_window(f"공단 로그인 {__version__}",os.path.join(HERE, "launcher.html"), js_api=Api(),
                           width=1120, height=700, min_size=(760, 560), frameless=True, easy_drag=False,
                           background_color="#E9EBEF")
-    webview.start()
+    try:
+        webview.start()
+    finally:
+        _quit()

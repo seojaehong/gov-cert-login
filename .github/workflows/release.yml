@@ -28,6 +28,13 @@ jobs:
           [[ "v$VER" == "$GITHUB_REF_NAME" ]] || { echo "태그 $GITHUB_REF_NAME ≠ version.py $VER"; exit 1; }
       - name: exe 빌드
         run: python -m PyInstaller --noconfirm --distpath build/dist --workpath build/work build/govlogin.spec
+      - name: 설치본 점검(보관함 왕복, 헬로 패키지, 표준 입력)
+        shell: bash
+        run: |
+          EXE=build/dist/GovLogin/GovLogin.exe
+          "$EXE" --run gov_login vault-check | tee check.txt
+          python -c "import base64,os;print(base64.b64encode(os.urandom(32)).decode())" | "$EXE" --run gov_login vault-check --vault-key-stdin | tee -a check.txt
+          [[ "$(grep -c '^roundtrip ok' check.txt)" == 2 && "$(grep -c '^hello_packages True' check.txt)" == 2 ]]
       - name: Inno Setup 설치
         run: choco install innosetup -y --no-progress
       - name: setup.exe 빌드
