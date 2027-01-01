@@ -256,7 +256,7 @@ function drawVault(){
      <button type="button" class="btn del">지우고 다시 넣기</button>`:
     `<small>${protection}</small>
      <label><input type="checkbox" ${v.hello?"checked":""} ${v.hello_available?"":"disabled"}> 로그인할 때 윈도우 헬로로 확인</label>
-     <small>지문, 얼굴 또는 PIN으로 확인해야 저장된 비밀번호를 씁니다. 한 번 확인하면 10분 동안 다시 묻지 않습니다.</small>
+     <small>지문, 얼굴 또는 PIN으로 확인해야 저장된 비밀번호를 씁니다. 한 번 확인하면 10분 동안 다시 묻지 않습니다.${v.hello||!v.hello_available?"":" 켤 때는 안전하게 잠겼는지 보려고 세 번 확인합니다."}</small>
      ${v.hello_available?"":'<small>이 PC에서는 윈도우 헬로를 사용할 수 없습니다. 윈도우 로그인 옵션과 프로그램 설치 상태를 확인해 주세요.</small>'}`);
   const control=box.querySelector("button,input");
   control[v.broken?"onclick":"onchange"]=async()=>{
