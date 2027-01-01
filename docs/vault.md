@@ -27,11 +27,21 @@ DPAPI 를 푼 안쪽 JSON:
 
 보관함 열쇠를 감싸는 순서: 헬로 끔 = `칩(열쇠)`. 헬로 켬 = `칩(AES-GCM(HKDF-SHA256(헬로 서명), 열쇠))`. 헬로의 「확인됨」 답만 믿고 여는 길은 두지 않는다.
 
+정해 둔 값(다른 프로그램이 같은 방식으로 옮길 수 있게 바이트까지 적는다):
+
+- DPAPI: 추가 엔트로피 `gov-cert-login/v2`(UTF-8), 창을 띄우지 않는 플래그(`CRYPTPROTECT_UI_FORBIDDEN`).
+- 본문: AES-256-GCM, nonce 12바이트, 태그 16바이트는 `ct` 끝에 붙인다. 평문은 `{이름: 값}` 의 UTF-8 JSON.
+- 본문 AAD: `{"chip":…,"hello":…,"names":…,"v":2}` 를 `json.dumps(…, ensure_ascii=False, sort_keys=True, separators=(",", ":"))` 로 적은 UTF-8 바이트. `names` 는 정렬해 둔다.
+- 헬로 열쇠: HKDF-SHA256, 입력 = 서명 바이트 그대로, salt = `challenge` 32바이트, info = `gov-cert-login/v2/hello`, 길이 32.
+- 헬로 겹: `nonce 12바이트 + AES-256-GCM(헬로 열쇠, 보관함 열쇠 32바이트)`, AAD = `gov-cert-login/v2/wrap`.
+- 칩 겹: RSA-2048 OAEP, 해시와 MGF1 모두 SHA-256, label 없음.
+- 안쪽 JSON 의 바이트 값은 모두 표준 base64.
+
 ## 함수 (`secret_store`)
 
 - `put(name, value)`, `get(name)`(없으면 `None`), `has(name)`, `USED`: 1판과 같은 뜻. `has` 는 헬로를 부르지 않는다.
 - `status()` → `{"chip":"tpm"|"software"|None,"hello":bool,"hello_available":bool,"broken":bool}`. 헬로를 부르지 않는다. 보관함이 없으면 chip 은 `None`. `broken` 은 파일 머리를 읽지 못하거나 칩 열쇠가 사라진 것이 확실할 때만 참이다.
-- `set_hello(on)`: 켜거나 끈다. 새 보관함 열쇠로 다시 잠근 뒤, 새 파일이 실제로 열리는지 확인하고 나서 바꿔 쓴다. 켤 때의 확인은 들고 있는 열쇠를 다시 쓰지 않고 `HELLO.sign` 을 한 번 더 불러 처음부터 연다. 두 서명이 달라 열리지 않으면 `HelloUnavailable` 로 끝내고 앞의 파일을 그대로 둔다. 이미 그 상태면 아무 일도 하지 않는다. 끌 때도 헬로 확인이 필요하다.
+- `set_hello(on)`: 켜거나 끈다. 새 보관함 열쇠로 다시 잠근 뒤, 새 파일이 실제로 열리는지 확인하고 나서 바꿔 쓴다. 켤 때의 확인은 들고 있는 열쇠를 다시 쓰지 않고 `HELLO.sign` 을 한 번 더 불러 처음부터 연다. 두 서명이 달라 열리지 않으면 `HelloUnavailable` 로 끝내고 앞의 파일을 그대로 둔다. 이미 그 상태면 아무 일도 하지 않는다. 헬로를 쓸 수 없는 PC 에서 켜면 `HelloUnavailable`. 끌 때도 헬로 확인이 필요하다.
 - `unlock()` → 보관함 열쇠 32바이트. `use_key(key)`: 이 과정에서 그 열쇠를 쓴다(헬로를 다시 부르지 않는다). `forget_key()`: 지운다. 열쇠가 맞지 않으면 `VaultError`.
 - `reset()`: 지금 보관함을 `vault.json.old-<시각>` 으로 치우고 빈 상태로 만든다. 사용자가 누를 때만 부른다.
 - 오류: `VaultError`(아버지) ← `HelloCancelled`(사용자가 취소), `HelloUnavailable`, `VaultBroken`(칩 열쇠가 사라졌거나 파일이 상해 다시 넣어야 함). 칩이 잠깐 바쁜 것은 `VaultError` 이지 `VaultBroken` 이 아니다. 문구에 비밀값과 열쇠를 넣지 않는다.
