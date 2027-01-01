@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,8 +34,8 @@ NO_UI = 1
 USED: set[str] = set()
 _key: bytes | None = None
 _lost: set[str] = set()  # 이 과정에서 사라진 것을 확인한 헬로 열쇠 이름
-HELLO_WAIT = 100  # 초. 가려진 헬로 창 때문에 끝없이 기다리지 않는다
-LOCK_WAIT = 320
+HELLO_WAIT = 60  # 초. 가려진 헬로 창 때문에 끝없이 기다리지 않는다
+LOCK_WAIT = 45  # 안내 120 + 헬로 60 + 잠금 45 < 앱 연동의 진행 기한 240(app_link)
 
 
 class VaultError(Exception):
@@ -368,7 +369,8 @@ def _discard(chip: dict | None, hello: dict | None) -> None:
             logging.warning("Could not remove the unused Hello credential")
 
 
-def _new(values: dict[str, str], on: bool, key: bytes | None = None, merged: str | None = None) -> tuple[dict, bytes]:
+def _new(values: dict[str, str], on: bool, key: bytes | None = None,
+         merged: dict[str, str] | None = None) -> tuple[dict, bytes]:
     key = key if key is not None else os.urandom(32)
     payload = key
     chip = hello = None
@@ -448,10 +450,21 @@ def _authorize() -> bytes | None:
     return _open(h)[0] if h and h["hello"] else None
 
 
+@dataclass
+class _Old:
+    """아직 지우지 않은 1판 파일. marks = 항목별 암호문 지문, unread = 새로 바뀌었지만 못 푼 이름."""
+    raw: bytes
+    marks: dict[str, str]
+    unread: set[str]
+    fresh: bool
+
+
 def _load(key: bytes | None, *, lookup: str | None = None, writing: bool = False,
-          ) -> tuple[dict | None, bytes | None, dict[str, str], tuple[bytes, dict[str, str]] | None]:
-    """잠금 안에서 부른다. 마지막 값은 아직 보관함에 합치지 않은 1판(바이트, 내용)."""
+          ) -> tuple[dict | None, bytes | None, dict[str, str], _Old | None]:
+    """잠금 안에서 부른다. 1판에서 지난번과 달라진 항목만 합쳐 돌려준다(저장은 하지 않는다)."""
     h = _header(Path(HOME) / "vault.json")
+    if h and h["hello"] and key is None:  # 기다리는 사이 켜졌다. 잠금을 쥔 채 사람을 기다리지 않는다
+        raise VaultError("비밀번호 보호 설정이 방금 바뀌었습니다. 다시 시도해 주세요.")
     try:
         raw, old = _legacy()
     except VaultError:
@@ -459,7 +472,9 @@ def _load(key: bytes | None, *, lookup: str | None = None, writing: bool = False
             raise
         logging.warning("v1 is unavailable; using the vault")
         raw, old = None, {}
-    fresh = raw is not None and not (h and h.get("merged") == _digest(raw))
+    marks = {name: _digest(str(blob).encode()) for name, blob in old.items()}
+    seen = (h or {}).get("merged") or {}
+    fresh = [name for name in old if seen.get(name) != marks[name]]
     try:
         values = {}
         if h:
@@ -468,45 +483,46 @@ def _load(key: bytes | None, *, lookup: str | None = None, writing: bool = False
             key = None
     except VaultError as exc:
         # 칩이 잠깐 바쁠 때, 아직 옮기지 않은 1판 값은 1판처럼 읽는다(헬로를 켠 보관함은 제외)
-        if isinstance(exc, VaultBroken) or writing or h["hello"] or not fresh or lookup not in old:
+        if isinstance(exc, VaultBroken) or writing or h["hello"] or lookup not in fresh:
             raise
         return h, None, {lookup: _old_value(old[lookup])}, None
-    if fresh:
-        for name, blob in old.items():
-            try:
-                values[name] = _old_value(blob)
-            except VaultError:
-                if lookup == name:
-                    raise
-        return h, key, values, (raw, old)
-    if lookup in old and lookup not in values:
-        raise VaultError("이전 비밀번호를 열지 못했습니다.")
-    if raw is not None and old and old.keys() <= values.keys():
-        _remove_legacy(raw)  # 지난번에 합쳤지만 지우지 못한 파일
-    return h, key, values, None
+    unread = set()
+    for name in fresh:
+        try:
+            values[name] = _old_value(old[name])
+        except VaultError:
+            if lookup == name:
+                raise
+            unread.add(name)
+    return h, key, values, _Old(raw, marks, unread, bool(fresh)) if old else None
 
 
-def _save(h: dict | None, key: bytes | None, values: dict[str, str],
-          legacy: tuple[bytes, dict[str, str]] | None, on: bool | None = None) -> bytes:
+def _save(h: dict | None, key: bytes | None, values: dict[str, str], old: _Old | None, *,
+          on: bool | None = None, entered: str | None = None) -> bytes:
     """한 번의 교체로 저장하고, 그 뒤에만 1판을 정리한다. 못 푼 이름이 남으면 1판을 그대로 둔다."""
-    merged = _digest(legacy[0]) if legacy else (h or {}).get("merged")
+    merged = dict((h or {}).get("merged") or {})
+    unread = old.unread - {entered} if old else set()
+    if old:
+        merged |= {name: mark for name, mark in old.marks.items() if name not in unread}
     if on is None and h and key:
+        if h["hello"]:
+            _unwrap(h["chip"])  # 들고 있던 열쇠로 썼다가 다시 못 여는 일이 없게 칩 열쇠가 살아 있는지 본다
         _write(dict(h, merged=merged), key, values)
     else:
         key = _new(values, bool(on), merged=merged)[1]
-    if legacy and legacy[1] and legacy[1].keys() <= values.keys():
-        _remove_legacy(legacy[0])
+    if old and not unread:
+        _remove_legacy(old.raw)
     return key
 
 
-def _migrate(h: dict | None, key: bytes | None, values: dict[str, str],
-             legacy: tuple[bytes, dict[str, str]] | None) -> bytes | None:
+def _migrate(h: dict | None, key: bytes | None, values: dict[str, str], old: _Old | None) -> bytes | None:
     """읽기에서의 옮기기. 모두 풀렸을 때만 하고, 실패해도 읽은 값은 그대로 쓴다."""
-    if legacy and legacy[1] and legacy[1].keys() <= values.keys():
+    if old and not old.unread:
+        if not old.fresh:
+            _remove_legacy(old.raw)  # 지난번에 합쳤지만 지우지 못한 파일
+            return key
         try:
-            for name, blob in legacy[1].items():
-                _old_value(blob)
-            return _save(h, key, values, legacy)
+            return _save(h, key, values, old)
         except VaultError:
             logging.warning("Vault migration incomplete; retaining v1")
     return key
@@ -517,21 +533,26 @@ def has(name: str) -> bool:
     if (Path(HOME) / "secrets.json").exists() and not (h and h["hello"]):
         try:
             with _locked():
-                h = _header(Path(HOME) / "vault.json")
-                if not (h and h["hello"]):
-                    h, key, values, legacy = _load(None)
-                    _migrate(h, key, values, legacy)
-                    return name in values or bool(legacy and name in legacy[1]) or name in _legacy()[1]
+                h, key, values, old = _load(None)
+                _migrate(h, key, values, old)
+                return name in values or bool(old and name in old.marks)
         except VaultError:
             logging.warning("Using names from both vaults")
-    return bool(h and name in h["names"]) or name in _legacy()[1]
+    if h and name in h["names"]:
+        return True
+    try:
+        return name in _legacy()[1]
+    except VaultError:
+        if not h:
+            raise
+        return False
 
 
 def get(name: str) -> str | None:
     key = _authorize()
     with _locked():
-        h, key, values, legacy = _load(key, lookup=name)
-        _migrate(h, key, values, legacy)
+        h, key, values, old = _load(key, lookup=name)
+        _migrate(h, key, values, old)
     value = values.get(name)
     if value:
         USED.add(value)
@@ -541,17 +562,17 @@ def get(name: str) -> str | None:
 def put(name: str, value: str) -> None:
     key = _authorize()
     with _locked():
-        h, key, values, legacy = _load(key, writing=True)
+        h, key, values, old = _load(key, writing=True)
         values[name] = value
-        _save(h, key, values, legacy)
+        _save(h, key, values, old, entered=name)
 
 
 def unlock() -> bytes:
     forget_key()
     key = _authorize()
     with _locked():
-        h, key, values, legacy = _load(key)
-        key = _migrate(h, key, values, legacy)
+        h, key, values, old = _load(key)
+        key = _migrate(h, key, values, old)
         if key is None:
             raise VaultError("저장된 비밀번호가 없습니다.")
         return key
@@ -588,10 +609,16 @@ def set_hello(on: bool) -> None:
     with _locked():
         if needs_hello() == on:
             return
-        h, _, values, legacy = _load(key, writing=True)
-        _save(h, None, values, legacy, on)
+        h, _, values, old = _load(key, writing=True)
+        _save(h, None, values, old, on=on)
     forget_key()
     # 쓰던 칩·헬로 열쇠는 지우지 않는다. 남아도 풀 파일이 없고, 지우다 어긋나면 보관함을 잃는다.
+
+
+def _check_broken(h: dict) -> None:
+    if h["hello"] and h["hello"]["name"] in _lost:
+        raise VaultBroken()
+    _unwrap(h["chip"])
 
 
 def status() -> dict[str, str | bool | None]:
@@ -600,9 +627,7 @@ def status() -> dict[str, str | bool | None]:
         h = _header(Path(HOME) / "vault.json")
         if h:
             result.update(chip=h["chip"]["kind"], hello=bool(h["hello"]))
-            if h["hello"] and h["hello"]["name"] in _lost:
-                raise VaultBroken()
-            _unwrap(h["chip"])
+            _check_broken(h)
     except VaultBroken:
         result["broken"] = True
     except VaultError:
@@ -610,9 +635,17 @@ def status() -> dict[str, str | bool | None]:
     return result
 
 
-def reset() -> None:
+def reset(*, only_broken: bool = False) -> None:
     with _locked():
-        forget_key()
         path = Path(HOME) / "vault.json"
+        if only_broken:  # 확인하고 누르는 사이 다른 과정이 새로 만든 보관함은 치우지 않는다
+            try:
+                h = _header(path)
+                if h:
+                    _check_broken(h)
+                raise VaultError("보관함 상태가 바뀌었습니다. 설정을 다시 열어 주세요.")
+            except VaultBroken:
+                pass
+        forget_key()
         if path.exists():
             os.replace(path, path.with_name(f"vault.json.old-{time.time_ns()}"))

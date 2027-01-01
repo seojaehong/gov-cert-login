@@ -433,16 +433,16 @@ class Api:
             try:
                 secret_store.set_hello(on)
             except secret_store.VaultError as exc:
-                return {"ok": False, "msg": str(exc)}
+                return {"ok": False, "msg": str(exc), "vault": secret_store.status()}
             return {"ok": True, "vault": secret_store.status()}
 
     def reset_vault(self) -> dict:
         with _VAULT_LOCK:
             _forget()
-            if not secret_store.status()["broken"]:
-                return {"ok": False, "msg": "보관함 상태가 바뀌었습니다. 설정을 다시 열어 주세요."}
             try:
-                secret_store.reset()
+                secret_store.reset(only_broken=True)
+            except secret_store.VaultError as exc:
+                return {"ok": False, "msg": str(exc)}
             except OSError:
                 return {"ok": False, "msg": "보관함을 비우지 못했습니다."}
             return {"ok": True, "view": _setup_view()}

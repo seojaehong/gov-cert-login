@@ -118,6 +118,8 @@ kbd{font:inherit;font-weight:600;background:#F1F3F6;border:1px solid #DDE1E7;bor
 .site .body{margin-top:12px;display:none}
 .site.on .body{display:block}
 .site.soon{opacity:.55}
+#vault{margin-top:22px;background:#F7F8FA}
+#vault small{word-break:keep-all}
 .saved{font-size:12px;color:#167A47;font-weight:600}
 .dfoot{display:flex;gap:8px;align-items:center;padding:12px 22px;border-top:1px solid #EEF0F3}
 .dfoot .msg{flex:1;font-size:12.5px;color:#B42318}
@@ -248,7 +250,7 @@ function drawVault(){
   if(!box||!v)return;
   const protection=v.chip==="tpm"?"이 PC의 보안 칩으로 잠가 둡니다":
     v.chip==="software"?"이 PC에서 보안 칩을 쓸 수 없어 윈도우 계정으로 잠가 둡니다":"처음 저장할 때 이 PC의 보안 칩을 확인합니다.";
-  box.innerHTML='<span>비밀번호 보호</span>'+(v.broken?
+  box.innerHTML='<span>비밀번호 보호 (모든 계정)</span>'+(v.broken?
     `<small>저장된 비밀번호를 열 수 없습니다. 보안 칩이나 윈도우가 초기화되면 생길 수 있습니다.</small>
      <small>모든 계정의 비밀번호와 주민등록번호를 다시 입력해야 합니다. 계정 설정은 그대로 남습니다.</small>
      <button type="button" class="btn del">지우고 다시 넣기</button>`:
@@ -267,7 +269,7 @@ function drawVault(){
     msg(v.broken?"보관함을 비우는 중입니다.":"윈도우 헬로 창에서 확인해 주세요.",true);
     try{
       const r=v.broken?await api("reset_vault"):await api("set_hello",control.checked);
-      if(!r.ok){msg(r.msg);return}
+      if(!r.ok){if(r.vault)V.vault=r.vault;msg(r.msg);return}
       if(v.broken){V=r.view;drawSetup();msg("비밀번호와 필요한 정보를 다시 입력해 주세요.",true)}
       else{V.vault=r.vault;msg("비밀번호 보호 설정을 바꿨습니다.",true)}
     }catch(e){msg("보호 설정을 확인하지 못했습니다. 설정을 다시 열어 주세요.")}

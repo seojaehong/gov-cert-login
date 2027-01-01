@@ -394,6 +394,8 @@ def login_comwel(page, site_cfg, cert, pw):
         page.click("label[for=mf_wfm_content_chkAgreeRgno1_input_0]")
         page.focus("#mf_wfm_content_rgno1_1")
         rrn = _rrn(site_cfg.get("_site"))
+        if rrn:  # 화면에는 두 칸으로 나눠 넣으므로 조각도 기록에서 가린다
+            secret_store.USED.update((rrn[:6], rrn[6:]))
         manual = not rrn
         if rrn:  # 사용자가 store-rrn 으로 저장해 둔 값(DPAPI) — 화면·로그에 찍지 않는다
             page.keyboard.type(rrn[:6], delay=40)
@@ -530,6 +532,8 @@ def login_nps(page, site_cfg, cert, pw):
                 .locator("button:has-text('확인'), a:has-text('확인')").first.click()
         else:
             manual = True
+    except secret_store.VaultError:
+        raise
     except Exception:  # noqa: BLE001 — 창이 안 뜨는 계정이면 그냥 진행
         pass
     with _waiting_user(manual):
@@ -1249,8 +1253,9 @@ def _vault_check(from_stdin: bool) -> bool:
                 ok = False
     print("chip", chip["kind"] if chip else "unavailable")
     print("roundtrip", "ok" if ok else "failed")
-    print("hello_packages", secret_store.HELLO.packages())
-    return ok
+    packages = secret_store.HELLO.packages()
+    print("hello_packages", packages)
+    return ok and packages
 
 
 def login(target: str, cert_idx: int | None, keep: bool, dry: bool = False, restart: bool = False,
@@ -1282,7 +1287,8 @@ def _login(target: str, cert_idx: int | None, keep: bool, dry: bool, restart: bo
     progress.reason = "no_certificate"
     cert = _pick_cert(site_cfg, cert_idx)
     progress.reason = "no_password"
-    _prepare_vault(vault_key_stdin)  # 토탈 개인 탭은 --dry 도 저장된 값을 읽는다
+    if not dry or site == "comwel":  # 토탈 개인 탭은 --dry 도 저장된 값을 읽는다
+        _prepare_vault(vault_key_stdin)
     pw = None if dry else _secret(cert["cn"])
     progress.reason = "no_chrome"
     print(time.strftime("%Y-%m-%d %H:%M:%S"), f"공단 로그인 {__version__}", "시작", target, "포트", port)

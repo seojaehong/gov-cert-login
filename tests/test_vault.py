@@ -18,6 +18,7 @@ from types import ModuleType
 from uuid import uuid4
 
 import pytest
+import pywintypes
 import win32crypt
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -788,13 +789,88 @@ def test_bad_v1_file_does_not_block_vault(rig: Rig, state: str) -> None:
         import win32con
         import win32file
         handle = win32file.CreateFile(str(f.legacy), win32con.GENERIC_READ, 0, None, win32con.OPEN_EXISTING, 0, None)
-        assert s.get(CN) == PASSWORD
+        assert s.get(CN) == PASSWORD and not s.has("missing")
         handle.Close()
         assert s.get(SITE) == NEW and not f.legacy.exists()
     else:
         assert s.get(CN) == PASSWORD and s.has(CN)
         s.put(SITE, NEW)
         assert s.get(SITE) == NEW and f.legacy.read_bytes() == original
+
+
+def test_old_program_changing_one_entry_keeps_newer_vault_values(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, f = rig.store, rig.files
+    write_v1(rig.home, {CN: PASSWORD}, bad=RRN)
+    s.put(SITE, "QA-site")
+    s.put(CN, NEW)
+    old = json.loads(f.legacy.read_bytes())
+    write_v1(rig.home, {"QA-added": "QA-c"})
+    f.legacy.write_text(json.dumps(old | json.loads(f.legacy.read_bytes())), encoding="utf-8")
+    rig.cold()
+    assert s.get("QA-added") == "QA-c" and s.get(CN) == NEW
+    s.put(SITE, NEW)
+    assert s.get(CN) == NEW and s.get("QA-added") == "QA-c" and f.legacy.exists()
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_temporarily_unreadable_v1_entry_is_retried(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    s, f = rig.store, rig.files
+    if known:
+        s.put(CN, PASSWORD)
+    original = write_v1(rig.home, {CN: NEW})
+    blob = base64.b64decode(json.loads(original)[CN])
+    real = win32crypt.CryptUnprotectData
+
+    def flaky(data: bytes, *args: object) -> tuple[str, bytes]:
+        if data == blob:
+            raise pywintypes.error(5, "QA", "temporary")
+        return real(data, *args)
+
+    monkeypatch.setattr(win32crypt, "CryptUnprotectData", flaky)
+    s.put(SITE, "QA-site")
+    assert f.legacy.read_bytes() == original
+    with pytest.raises(s.VaultError):
+        s.get(CN)
+    monkeypatch.setattr(win32crypt, "CryptUnprotectData", real)
+    assert s.get(CN) == NEW and not f.legacy.exists() and s.get(SITE) == "QA-site"
+
+
+def test_cached_key_does_not_write_when_chip_key_is_gone(rig: Rig) -> None:
+    rig.enable()
+    s = rig.store
+    s.use_key(s.unlock())
+    original, before = write_v1(rig.home, {SITE: NEW}), rig.files.vault.read_bytes()
+    chip = rig.files.header()["chip"]
+    rig.chip.delete(chip["kind"], chip["name"])
+    with pytest.raises(s.VaultBroken):
+        s.put(CN, NEW)
+    assert rig.files.legacy.read_bytes() == original and rig.files.vault.read_bytes() == before
+
+
+def test_hello_enabled_while_waiting_is_not_prompted_under_lock(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.enable()
+    s = rig.store
+    monkeypatch.setattr(s, "_authorize", lambda: None)  # saw "off" just before another process enabled it
+    with pytest.raises(s.VaultError):
+        s.get(CN)
+    assert not rig.hello.calls
+
+
+def test_reset_only_broken_keeps_healthy_vault(rig: Rig) -> None:
+    s = rig.store
+    s.put(CN, PASSWORD)
+    with pytest.raises(s.VaultError):
+        s.reset(only_broken=True)
+    assert s.get(CN) == PASSWORD
+    rig.files.vault.write_bytes(b"broken")
+    s.reset(only_broken=True)
+    assert not rig.files.vault.exists()
 
 
 def test_busy_chip_still_reads_unmoved_v1(rig: Rig) -> None:
