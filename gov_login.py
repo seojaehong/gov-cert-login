@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
@@ -614,6 +615,22 @@ def _ensure_anysign(wait=30):
     print("AnySign4PC 데몬 포트가 열리지 않았습니다 — 그대로 진행합니다.")
 
 
+def _nhis_logged_in(page):
+    """건보 EDI — 로그인 뒤 화면에만 있는 글자가 어느 프레임에든 보이는가.
+    로그인 직후 화면이 넘어가는 순간에는 읽기가 「Execution context was destroyed」로 깨진다(261231 — 로그인됐는데 실패로 기록)
+    → 그 프레임은 건너뛰고 다음 회차에 다시 본다. 창이 닫힌 것이면 기다리지 않고 그대로 끝낸다."""
+    for f in page.frames:
+        try:
+            text = "" if f.is_detached() else f.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''")
+        except PlaywrightError as e:
+            if page.is_closed() or "has been closed" in str(e):
+                raise
+            continue
+        if any(k in text for k in ("로그아웃", "신규문서", "단위사업장 기호")):
+            return True
+    return False
+
+
 def login_nhis(page, site_cfg, cert, pw):
     """건보 EDI — 「브라우저인증서 로그인」(img 두 번째, enableAnySignLite(true)) → 키보드보안 권유 confirm 취소
     → 토탈과 같은 AnySign xwup 창(261103 실측)."""
@@ -644,7 +661,7 @@ def login_nhis(page, site_cfg, cert, pw):
             print("▶ PC 인증서 창이 떴으면 인증서를 고르고 암호를 입력해 주세요(최대 5분).")
             for _ in range(150):
                 time.sleep(2)
-                if any(k in "".join(f.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''") for f in page.frames if not f.is_detached()) for k in ("로그아웃", "신규문서", "단위사업장 기호")):
+                if _nhis_logged_in(page):
                     return True
             _failure_reason("timeout")
         return False
@@ -654,7 +671,7 @@ def login_nhis(page, site_cfg, cert, pw):
         return False
     for _ in range(30):
         time.sleep(2)
-        if any(k in "".join(f.evaluate("() => document.body ? document.body.innerText.slice(0, 4000) : ''") for f in page.frames if not f.is_detached()) for k in ("로그아웃", "신규문서", "단위사업장 기호")):
+        if _nhis_logged_in(page):
             return True
     return False
 

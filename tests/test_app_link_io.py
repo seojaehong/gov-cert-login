@@ -341,6 +341,43 @@ def test_manual_steps(fake_login: tuple[MagicMock, list], kind: str, monkeypatch
     gov._clear_stale_profile.assert_called_once_with("p", "1", force=True)
 
 
+@pytest.mark.parametrize("mode", ["pc", "browser"])
+def test_nhis_reads_again_while_page_moves(fake_login: tuple[MagicMock, list], mode: str,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """로그인 직후 화면이 넘어가는 순간에 읽기가 깨져도 다음 차례에 다시 본다."""
+    page, events = fake_login
+    moving = gov.PlaywrightError("Execution context was destroyed, most likely because of a navigation")
+    frame = Mock(is_detached=Mock(return_value=False), evaluate=Mock(side_effect=[moving, "", moving, "로그아웃"]))
+    page.frames, page.is_closed.return_value = [frame], False
+    page.locator.return_value.count.return_value = 1
+    monkeypatch.setenv("GOV_NHIS_MODE", mode)
+    for name in ("_ensure_anysign", "_check_anysign_version", "_fill_xwup"):
+        monkeypatch.setattr(gov, name, Mock())
+    if mode == "pc":
+        page.wait_for_selector.side_effect = TimeoutError
+    monkeypatch.setitem(gov.SITES, "nps", gov.login_nhis)
+    assert gov.login(KID, None, False)
+    assert events[-1][1:3] == ("done", None)
+    assert frame.evaluate.call_count == 4
+
+
+@pytest.mark.parametrize("closed,message", [(True, "Frame was detached"),
+                                            (False, "Target page, context or browser has been closed")])
+def test_nhis_stops_when_window_closes(fake_login: tuple[MagicMock, list], closed: bool, message: str,
+                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """창이 닫혔으면 시한까지 기다리지 않고 바로 실패로 끝낸다."""
+    page, events = fake_login
+    frame = Mock(is_detached=Mock(return_value=False), evaluate=Mock(side_effect=gov.PlaywrightError(message)))
+    page.frames, page.is_closed.return_value = [frame], closed
+    page.locator.return_value.count.return_value = 1
+    monkeypatch.setenv("GOV_NHIS_MODE", "browser")
+    monkeypatch.setattr(gov, "_fill_xwup", Mock())
+    monkeypatch.setitem(gov.SITES, "nps", gov.login_nhis)
+    assert not gov.login(KID, None, False)
+    assert events[-1][1:3] == ("failed", "login_failed")
+    assert frame.evaluate.call_count == 1
+
+
 @pytest.mark.parametrize("expiry,ok,reason", [
     ("2000-01-01", False, "no_certificate"), ("2000-01-01", True, None),
     ("?", False, "login_failed"), ("?", TimeoutError("private"), "timeout"),
