@@ -424,7 +424,9 @@ class Api:
         try:
             _setup_save(dict(form))
             return {"ok": True, "msg": "저장했습니다. 키를 눌러 로그인해 보세요.", "view": _setup_view()}
-        except (ValueError, secret_store.VaultError) as e:
+        except secret_store.VaultError as e:
+            return {"ok": False, "msg": str(e), "vault": secret_store.status()}
+        except ValueError as e:
             return {"ok": False, "msg": str(e)}
 
     def set_hello(self, on: bool) -> dict:

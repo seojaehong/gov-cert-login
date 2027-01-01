@@ -35,7 +35,7 @@ USED: set[str] = set()
 _key: bytes | None = None
 _lost: set[str] = set()  # 이 과정에서 사라진 것을 확인한 헬로 열쇠 이름
 HELLO_WAIT = 60  # 초. 가려진 헬로 창 때문에 끝없이 기다리지 않는다
-LOCK_WAIT = 45  # 안내 120 + 헬로 60 + 잠금 45 < 앱 연동의 진행 기한 240(app_link)
+LOCK_WAIT = 20  # 안내 120 + 헬로 60 + 잠금 20×2(열기·첫 조회) < 앱 연동의 진행 기한 240(app_link)
 
 
 class VaultError(Exception):
@@ -370,7 +370,7 @@ def _discard(chip: dict | None, hello: dict | None) -> None:
 
 
 def _new(values: dict[str, str], on: bool, key: bytes | None = None,
-         merged: dict[str, str] | None = None) -> tuple[dict, bytes]:
+         merged: dict[str, list[str]] | None = None) -> tuple[dict, bytes]:
     key = key if key is not None else os.urandom(32)
     payload = key
     chip = hello = None
@@ -472,9 +472,10 @@ def _load(key: bytes | None, *, lookup: str | None = None, writing: bool = False
             raise
         logging.warning("v1 is unavailable; using the vault")
         raw, old = None, {}
-    marks = {name: _digest(str(blob).encode()) for name, blob in old.items()}
+    marks = {name: _digest(str(blob).encode("utf-8", "surrogatepass")) for name, blob in old.items()}
     seen = (h or {}).get("merged") or {}
-    fresh = [name for name in old if seen.get(name) != marks[name]]
+    # DPAPI 암호문은 저장할 때마다 다르다. 전에 본 지문이 또 나오면 옛 판이 늦게 쓴 지난 값이다.
+    fresh = [name for name in old if marks[name] not in seen.get(name, [])]
     try:
         values = {}
         if h:
@@ -503,7 +504,9 @@ def _save(h: dict | None, key: bytes | None, values: dict[str, str], old: _Old |
     merged = dict((h or {}).get("merged") or {})
     unread = old.unread - {entered} if old else set()
     if old:
-        merged |= {name: mark for name, mark in old.marks.items() if name not in unread}
+        for name, mark in old.marks.items():
+            if name not in unread and mark not in merged.get(name, []):
+                merged[name] = [*merged.get(name, []), mark]
     if on is None and h and key:
         if h["hello"]:
             _unwrap(h["chip"])  # 들고 있던 열쇠로 썼다가 다시 못 여는 일이 없게 칩 열쇠가 살아 있는지 본다
@@ -518,10 +521,12 @@ def _save(h: dict | None, key: bytes | None, values: dict[str, str], old: _Old |
 def _migrate(h: dict | None, key: bytes | None, values: dict[str, str], old: _Old | None) -> bytes | None:
     """읽기에서의 옮기기. 모두 풀렸을 때만 하고, 실패해도 읽은 값은 그대로 쓴다."""
     if old and not old.unread:
-        if not old.fresh:
-            _remove_legacy(old.raw)  # 지난번에 합쳤지만 지우지 못한 파일
-            return key
         try:
+            if not old.fresh:  # 지난번에 합쳤지만 지우지 못한 파일
+                if h:
+                    _unwrap(h["chip"])  # 보관함을 다시 열 수 있을 때만 원본을 지운다
+                _remove_legacy(old.raw)
+                return key
             return _save(h, key, values, old)
         except VaultError:
             logging.warning("Vault migration incomplete; retaining v1")
@@ -538,6 +543,7 @@ def has(name: str) -> bool:
                 return name in values or bool(old and name in old.marks)
         except VaultError:
             logging.warning("Using names from both vaults")
+            h = _header(Path(HOME) / "vault.json")  # 기다리는 사이 바뀌었을 수 있다
     if h and name in h["names"]:
         return True
     try:

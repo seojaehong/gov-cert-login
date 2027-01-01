@@ -873,6 +873,60 @@ def test_reset_only_broken_keeps_healthy_vault(rig: Rig) -> None:
     assert not rig.files.vault.exists()
 
 
+def test_stale_v1_value_from_slow_old_program_does_not_return(rig: Rig) -> None:
+    s, f = rig.store, rig.files
+    first = write_v1(rig.home, {CN: PASSWORD}, bad=RRN)
+    s.put(SITE, "QA-site")
+    write_v1(rig.home, {CN: "QA-b"}, bad=RRN)
+    assert s.get(CN) == "QA-b"
+    s.put(SITE, "QA-site2")  # b is now merged
+    s.put(CN, NEW)
+    f.legacy.write_bytes(first)  # a slow old program writes the first value back
+    rig.cold()
+    assert s.get(CN) == NEW
+    s.put(SITE, "QA-site3")
+    assert s.get(CN) == NEW
+
+
+def test_leftover_v1_is_kept_when_chip_key_is_gone(rig: Rig) -> None:
+    s, f = rig.store, rig.files
+    original = write_v1(rig.home, {CN: PASSWORD})
+    s.get(CN)
+    rig.enable()
+    s.use_key(s.unlock())
+    f.legacy.write_bytes(original)
+    chip = f.header()["chip"]
+    rig.chip.delete(chip["kind"], chip["name"])
+    s.get(CN)
+    assert f.legacy.read_bytes() == original
+
+
+def test_malformed_v1_text_does_not_block_vault(rig: Rig) -> None:
+    s, f = rig.store, rig.files
+    s.put(CN, PASSWORD)
+    f.legacy.write_text(json.dumps({SITE: "\ud800"}), encoding="utf-8")
+    assert s.get(CN) == PASSWORD and s.has(CN) and f.legacy.exists()
+    with pytest.raises(s.VaultError):
+        s.get(SITE)
+
+
+def test_has_sees_names_moved_while_waiting(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+    s, f = rig.store, rig.files
+    write_v1(rig.home, {CN: PASSWORD})
+    real = s._locked
+
+    @contextmanager
+    def locked():
+        monkeypatch.setattr(s, "_locked", real)
+        s.set_hello(True)
+        with real():
+            yield
+
+    monkeypatch.setattr(s, "_locked", locked)
+    assert s.has(CN) and not f.legacy.exists()
+
+
 def test_busy_chip_still_reads_unmoved_v1(rig: Rig) -> None:
     s = rig.store
     s.put(CN, PASSWORD)

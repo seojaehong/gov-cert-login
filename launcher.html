@@ -363,7 +363,7 @@ document.getElementById("fsave").onclick=async()=>{
   msg("저장하는 중…",true);
   let r;try{r=await api("setup_save",body)}catch(e){r={ok:false,msg:"프로그램과 연결되지 않았습니다."}}
   finally{secrets.site_cert_pw={};["cert_pw","cw_rrn","np_pw",...V.sites.map(s=>"scpw_"+s.id)].forEach(n=>{if(f[n])f[n].value=""});secrets.cert_pw=secrets.rrn=secrets.sitepw=""}
-  if(!r.ok){msg(r.msg);return}
+  if(!r.ok){if(r.vault){V.vault=r.vault;drawVault()}msg(r.msg);return}
   V=r.view;cur=V.accounts.find(a=>a.label===body.label.trim())?.id??V.accounts.at(-1)?.id??null;drawSetup();msg(r.msg,true);refresh();
 };
 document.getElementById("fdel").onclick=async()=>{
