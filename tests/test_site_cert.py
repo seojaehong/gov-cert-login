@@ -22,7 +22,7 @@ def test_one_site_uses_its_own_cert_and_password(env):  # noqa: F811
     L._setup_save(form(sites=_sites(hometax={"cert_cn": other}), secrets={"cert_pw": "main1", "site_cert_pw": {"hometax": "tax2"}}))
     assert (_cn("nhis"), _cn("insure4"), _cn("hometax")) == (CERTS[0]["cn"], CERTS[0]["cn"], other)
     assert (secret_store.get(CERTS[0]["cn"]), secret_store.get(other)) == ("main1", "tax2")
-    assert "tax2" not in (tmp / "accounts.json").read_text(encoding="utf-8") + (tmp / "secrets.json").read_text(encoding="utf-8")
+    assert "tax2" not in (tmp / "accounts.json").read_text(encoding="utf-8") + (tmp / "vault.json").read_text(encoding="utf-8")
     view = L._setup_view()["accounts"][0]["sites"]
     assert view["hometax"]["cert_cn"] == other and view["nhis"]["cert_cn"] == ""
     # 비우면 계정 인증서로 돌아가고, 칸을 보내지 않는 옛 화면은 고른 값을 지우지 않는다

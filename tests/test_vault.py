@@ -712,6 +712,20 @@ def test_partial_v1_preserves_every_byte_and_uses_readable_entries(rig: Rig) -> 
     assert rig.files.legacy.read_bytes() == original
 
 
+def test_unreadable_v1_entry_does_not_block_saving(rig: Rig) -> None:
+    s, f = rig.store, rig.files
+    write_v1(rig.home, {CN: PASSWORD}, bad=RRN)
+    bad = json.loads(f.legacy.read_bytes())[RRN]
+    s.put(SITE, NEW)
+    assert json.loads(f.legacy.read_bytes()) == {RRN: bad}
+    rig.cold()
+    assert s.get(CN) == PASSWORD and s.get(SITE) == NEW and s.has(RRN)
+    s.put(CN, NEW)
+    assert s.get(CN) == NEW
+    s.put(RRN, VALUES[RRN])
+    assert not f.legacy.exists() and s.get(RRN) == VALUES[RRN]
+
+
 @pytest.mark.parametrize("on", [False, True])
 @pytest.mark.parametrize("entry", ["has", "get", "put", "unlock", "set_hello"])
 def test_reappearing_v1_wins_and_preserves_unrelated_values(

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import http.client as http_client
+import io
 import json
 import os
 import socket
@@ -39,6 +41,8 @@ def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gov, "_clear_stale_profile", Mock(return_value=0))
     monkeypatch.setattr(gov, "certs", lambda: [])
     monkeypatch.setattr(gov.secret_store, "USED", set())
+    monkeypatch.setattr(gov.secret_store, "HOME", str(home))
+    monkeypatch.setattr(gov.secret_store, "status", lambda: {"hello": False})
     monkeypatch.setattr(gov.secret_store, "get", lambda _: None)
 
 
@@ -415,6 +419,44 @@ def test_early_failure(fake_login: tuple[MagicMock, list], monkeypatch: pytest.M
     with pytest.raises(SystemExit):
         gov.login(KID, None, False)
     assert events[-1][1:3] == ("failed", reason)
+
+
+@pytest.mark.parametrize("answer", [2, 32000, 1])
+def test_vault_cancel_before_browser(fake_login: tuple[MagicMock, list], monkeypatch: pytest.MonkeyPatch,
+                                     answer: int) -> None:
+    _, events = fake_login
+    notice = Mock(return_value=answer)
+    unlock = Mock(side_effect=gov.secret_store.HelloCancelled())
+    monkeypatch.setattr(gov.ctypes.windll.user32, "MessageBoxTimeoutW", notice)
+    monkeypatch.setattr(gov.secret_store, "status", lambda: {"hello": True})
+    monkeypatch.setattr(gov.secret_store, "unlock", unlock)
+    assert not gov.login(KID, None, False)
+    assert events[-1][1:3] == ("failed", "no_password")
+    assert notice.call_args.args[-1] == 120_000
+    assert unlock.call_count == int(answer == 1)
+    gov._clear_stale_profile.assert_not_called()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_vault_pipe_no_prompt(fake_login: tuple[MagicMock, list], monkeypatch: pytest.MonkeyPatch,
+                              valid: bool, capsys: pytest.CaptureFixture[str]) -> None:
+    _, events = fake_login
+    key = os.urandom(32)
+    line = base64.b64encode(key) if valid else b"invalid!"
+    use, notice = Mock(), Mock()
+    monkeypatch.setattr(sys, "stdin", Mock(buffer=io.BytesIO(line + b"\n")))
+    monkeypatch.setattr(gov, "_hello_notice", notice)
+    monkeypatch.setattr(gov.secret_store, "status", lambda: {"hello": True})
+    monkeypatch.setattr(gov.secret_store, "use_key", use)
+    monkeypatch.setitem(gov.SITES, "nps", lambda *_: True)
+    assert gov.login(KID, None, False, vault_key_stdin=True) is valid
+    if valid:
+        use.assert_called_once_with(key)
+    else:
+        assert events[-1][1:3] == ("failed", "no_password")
+        gov._clear_stale_profile.assert_not_called()
+    notice.assert_not_called()
+    assert line.decode() not in capsys.readouterr().out + repr(events)
 
 
 def test_dry_and_unwritable(fake_login: tuple[MagicMock, list], monkeypatch: pytest.MonkeyPatch) -> None:

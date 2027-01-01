@@ -1,8 +1,15 @@
 # -*- coding: utf-8 -*-
 """런처 설정 화면 — accounts.json 반영·비밀값 저장(가짜 DPAPI, 임시 폴더). 실제 설정·암호 파일은 건드리지 않는다."""
+import base64
+import io
 import json
 import os
 import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -17,11 +24,15 @@ CERTS = [{"cn": "우리사무소()0001", "issuer": "yessign", "not_after": "2027
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, ModuleType]]:
     monkeypatch.setattr(accounts, "HOME", str(tmp_path))
     monkeypatch.setattr(accounts, "PATH", str(tmp_path / "accounts.json"))
     monkeypatch.setattr(secret_store, "HOME", str(tmp_path))
-    monkeypatch.setattr(secret_store, "SECRETS", str(tmp_path / "secrets.json"))
+    from test_vault import FakeChip, FakeHello
+    monkeypatch.setattr(secret_store, "CHIP", FakeChip(tmp_path / "chip"))
+    monkeypatch.setattr(secret_store, "HELLO", FakeHello(secret_store.HelloCancelled))
+    monkeypatch.setattr(secret_store, "_key", None)
+    monkeypatch.setattr(secret_store, "USED", set())
     monkeypatch.setattr(list_certs, "SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.setattr(list_certs, "_OLD", str(tmp_path / "none.json"))
     monkeypatch.setattr(list_certs, "certs", lambda: CERTS)
@@ -29,8 +40,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(secret_store.win32crypt, "CryptProtectData", lambda b, *a: b"ENC" + b[::-1])
     monkeypatch.setattr(secret_store.win32crypt, "CryptUnprotectData", lambda b, *a: ("", b[3:][::-1]))
     import launcher
+    monkeypatch.setattr(launcher, "OUT", str(tmp_path))
+    monkeypatch.setattr(launcher, "_closing", threading.Event())
     launcher._reload()
-    return tmp_path, launcher
+    yield tmp_path, launcher
+    launcher._forget()
 
 
 def form(**kw):
@@ -51,7 +65,7 @@ def test_first_account_saved_and_keys_appear(env):
     ports = [s["port"] for s in acct["sites"].values()]
     assert len(set(ports)) == 3
     assert secret_store.get(CERTS[0]["cn"]) == "pw!1234" and secret_store.get("site:a1:nps") == "edi9"
-    raw = (tmp / "secrets.json").read_text(encoding="utf-8") + (tmp / "accounts.json").read_text(encoding="utf-8")
+    raw = (tmp / "vault.json").read_text(encoding="utf-8") + (tmp / "accounts.json").read_text(encoding="utf-8")
     assert "pw!1234" not in raw and "edi9" not in raw
 
 
@@ -159,3 +173,113 @@ def test_kosha_logged_in_ignores_logout_inside_popup():
     import gov_login
     js = gov_login.KOSHA_LOGGED_JS
     assert "closest('.popup, .alert')" in js and "getBoundingClientRect" in js
+
+
+def test_vault_launch_many_once_without_state_lock(env: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    tmp, launcher = env
+    launcher._setup_save(form())
+    api = launcher.Api()
+    assert api.set_hello(True)["ok"]
+    hello = secret_store.HELLO
+    hello.calls.clear()
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    sign = hello.sign
+
+    def wait(name: str, challenge: bytes) -> bytes:
+        entered.set()
+        assert release.wait(5)
+        return sign(name, challenge)
+
+    monkeypatch.setattr(hello, "sign", wait)
+    monkeypatch.setattr(launcher, "_alive", lambda _: False)
+    monkeypatch.setattr(launcher.time, "sleep", lambda _: None)
+    monkeypatch.setattr(launcher, "PROCS", {})
+    child = MagicMock()
+    popen = Mock(return_value=child)
+    monkeypatch.setattr(launcher.subprocess, "Popen", popen)
+    original = launcher._launch
+
+    def launch(k: str) -> str:
+        result = original(k)
+        if k == "a1:nps":
+            done.set()
+        return result
+
+    monkeypatch.setattr(launcher, "_launch", launch)
+    api.launch_many(["a1:nhis", "a1:nps"])
+    assert entered.wait(5)
+    try:
+        assert launcher.LOCK.acquire(timeout=1)
+        try:
+            assert api.state()["keys"]
+        finally:
+            launcher.LOCK.release()
+    finally:
+        release.set()
+    assert done.wait(5)
+    assert len(hello.calls) == 1 and popen.call_count == 2
+    line = base64.b64encode(launcher._cached)
+    pipe = child.stdin.__enter__.return_value
+    assert [call.args[0] for call in pipe.write.call_args_list] == [line + b"\n"] * 2
+    for call in popen.call_args_list:
+        assert call.args[0][-1] == "--vault-key-stdin" and call.kwargs["stdin"] == launcher.subprocess.PIPE
+        assert "env" not in call.kwargs and line.decode() not in repr(call)
+    assert line.decode() not in repr(api.state())
+    assert all(line not in p.read_bytes() for p in tmp.glob("*.log"))
+
+
+def test_vault_expiry_rotation_and_reset(env: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    tmp, launcher = env
+    launcher._setup_save(form())
+    api = launcher.Api()
+    assert api.set_hello(True)["ok"]
+    hello = secret_store.HELLO
+    hello.calls.clear()
+    clock = Mock(return_value=10)
+    monkeypatch.setattr(launcher.time, "monotonic", clock)
+    first = launcher._login_key()
+    clock.return_value = 609
+    assert launcher._login_key() == first and len(hello.calls) == 1
+    launcher._forget(610)
+    assert launcher._cached == first
+    clock.return_value = 1209
+    assert launcher._login_key() == first and len(hello.calls) == 2
+    launcher._cached = b"x" * 32
+    assert launcher._login_key() == first and len(hello.calls) == 3
+    assert api.set_hello(False)["ok"] and launcher._cached is None
+    accounts_before = accounts.load()
+    (tmp / "vault.json").write_bytes(b"invalid")
+    assert api.setup_get()["vault"]["broken"]
+    assert api.reset_vault()["ok"] and accounts.load() == accounts_before
+    assert not secret_store.has(CERTS[0]["cn"])
+
+
+def test_vault_cancel_before_spawn_or_save(env: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, launcher = env
+    launcher._setup_save(form())
+    api = launcher.Api()
+    assert api.set_hello(True)["ok"]
+    secret_store.HELLO.cancel = True
+    monkeypatch.setattr(launcher, "_alive", lambda _: False)
+    spawn = Mock()
+    monkeypatch.setattr(launcher.subprocess, "Popen", spawn)
+    assert api.launch("a1:nhis") == "QA cancelled"
+    spawn.assert_not_called()
+    before = accounts.load()
+    assert not api.setup_save(form(id="a1", label="changed"))["ok"]
+    assert accounts.load() == before
+
+
+@pytest.mark.parametrize("stdin", [False, True])
+def test_vault_check_isolated(env: tuple, monkeypatch: pytest.MonkeyPatch, stdin: bool,
+                              capsys: pytest.CaptureFixture[str]) -> None:
+    import gov_login
+    tmp, _ = env
+    monkeypatch.setattr(secret_store.HELLO, "packages", lambda: True, raising=False)
+    line = base64.b64encode(os.urandom(32))
+    monkeypatch.setattr(sys, "stdin", Mock(buffer=io.BytesIO(line + b"\n")))
+    assert gov_login._vault_check(stdin)
+    assert not (tmp / "vault.json").exists() and not list((tmp / "chip").iterdir())
+    assert not secret_store.HELLO.calls and secret_store.HOME == str(tmp)
+    out = capsys.readouterr().out
+    assert "roundtrip ok" in out and line.decode() not in out
