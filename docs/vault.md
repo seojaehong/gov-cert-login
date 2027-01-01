@@ -31,7 +31,7 @@ DPAPI 를 푼 안쪽 JSON:
 
 - `put(name, value)`, `get(name)`(없으면 `None`), `has(name)`, `USED`: 1판과 같은 뜻. `has` 는 헬로를 부르지 않는다.
 - `status()` → `{"chip":"tpm"|"software"|None,"hello":bool,"hello_available":bool,"broken":bool}`. 헬로를 부르지 않는다. 보관함이 없으면 chip 은 `None`. `broken` 은 파일 머리를 읽지 못하거나 칩 열쇠가 사라진 것이 확실할 때만 참이다.
-- `set_hello(on)`: 켜거나 끈다. 새 보관함 열쇠로 다시 잠근 뒤, 새 파일이 실제로 열리는지 확인하고 나서 바꿔 쓴다. 이미 그 상태면 아무 일도 하지 않는다. 끌 때도 헬로 확인이 필요하다.
+- `set_hello(on)`: 켜거나 끈다. 새 보관함 열쇠로 다시 잠근 뒤, 새 파일이 실제로 열리는지 확인하고 나서 바꿔 쓴다. 켤 때의 확인은 들고 있는 열쇠를 다시 쓰지 않고 `HELLO.sign` 을 한 번 더 불러 처음부터 연다. 두 서명이 달라 열리지 않으면 `HelloUnavailable` 로 끝내고 앞의 파일을 그대로 둔다. 이미 그 상태면 아무 일도 하지 않는다. 끌 때도 헬로 확인이 필요하다.
 - `unlock()` → 보관함 열쇠 32바이트. `use_key(key)`: 이 과정에서 그 열쇠를 쓴다(헬로를 다시 부르지 않는다). `forget_key()`: 지운다. 열쇠가 맞지 않으면 `VaultError`.
 - `reset()`: 지금 보관함을 `vault.json.old-<시각>` 으로 치우고 빈 상태로 만든다. 사용자가 누를 때만 부른다.
 - 오류: `VaultError`(아버지) ← `HelloCancelled`(사용자가 취소), `HelloUnavailable`, `VaultBroken`(칩 열쇠가 사라졌거나 파일이 상해 다시 넣어야 함). 칩이 잠깐 바쁜 것은 `VaultError` 이지 `VaultBroken` 이 아니다. 문구에 비밀값과 열쇠를 넣지 않는다.
@@ -39,6 +39,7 @@ DPAPI 를 푼 안쪽 JSON:
 바꿔 끼우는 자리(시험용): `secret_store.CHIP` 과 `secret_store.HELLO`.
 
 - `CHIP.create() -> (kind, name)`, `CHIP.wrap(kind, name, data) -> bytes`, `CHIP.unwrap(kind, name, blob) -> bytes`(열쇠가 없으면 `KeyError`, 그 밖은 `OSError`), `CHIP.delete(kind, name)`
+- `CHIP.create()` 는 만든 직후 감싸고 푸는 왕복까지 해 본다. TPM 에서 실패하면 그 열쇠를 지우고 소프트웨어 열쇠로 내려간다.
 - `HELLO.available() -> bool`, `HELLO.create(name)`, `HELLO.sign(name, challenge) -> bytes`(취소 `HelloCancelled`, 열쇠 없음 `KeyError`), `HELLO.delete(name)`
 - 파일 자리는 모듈 변수 `HOME`. 부를 때마다 읽는다.
 
@@ -46,7 +47,7 @@ DPAPI 를 푼 안쪽 JSON:
 
 - `secrets.json` 이 있으면 `has`·`get`·`put`·`set_hello`·`unlock` 이 먼저 옮긴다. `get`·`put`·`set_hello`·`unlock` 에서 헬로가 켜져 있으면 한 번 확인한다. `has` 는 옮기지 못하면 두 파일의 이름을 합쳐 답한다.
 - 모두 풀어 새 보관함에 쓰고, 새 파일에서 하나씩 다시 읽어 같을 때만 `secrets.json` 을 지운다. 하나라도 풀리지 않거나 다르면 `secrets.json` 을 그대로 두고 1판 값으로 계속 일한다.
-- 새 보관함이 이미 있는데 `secrets.json` 이 또 생기면(옛 판을 쓴 경우) 그 값이 더 새것이므로 덮어 옮긴다.
+- 새 보관함이 이미 있는데 `secrets.json` 이 또 생기면(옛 판을 쓴 경우) **이름마다** 합친다. `secrets.json` 에 있는 이름은 그 값으로 바꾸고, 거기 없는 이름은 보관함의 값을 그대로 둔다.
 - 비밀번호를 담은 다른 사본은 만들지 않는다.
 
 ## 함께 쓰기
@@ -55,7 +56,7 @@ DPAPI 를 푼 안쪽 JSON:
 
 ## 런처와 로그인
 
-- 헬로가 켜져 있으면 런처가 첫 로그인 때 한 번 `unlock()` 하고 마지막 사용 뒤 10분 동안 열쇠를 들고 있는다. 10분이 지나거나 런처를 닫으면 지운다. 「모두 열기」도 확인은 한 번이다.
+- 헬로가 켜져 있으면 런처가 첫 로그인 때 한 번 `unlock()` 하고 마지막 사용 뒤 10분 동안 열쇠를 들고 있는다. 10분이 지나거나 런처를 닫으면 지운다. 「모두 열기」도 확인은 한 번이다. 설정을 바꾸거나 보관함을 비우면 들고 있던 열쇠를 바로 지운다. 들고 있던 열쇠가 맞지 않으면 「비밀번호 없음」으로 알리지 않고, 버린 뒤 한 번 다시 연다.
 - 로그인 과정에는 `--vault-key-stdin` 과 표준 입력 한 줄(base64)로 넘긴다. 명령줄, 환경 변수, 파일, 기록에는 적지 않는다.
 - `gov_login.py login` 을 바로 부르면 그 과정이 헬로를 부른다. 취소하면 창을 열지 않고 실패로 끝내며 사유는 `no_password` 다.
 - 헬로 창이 다른 창 뒤에 뜨면 앞으로 가져온다(윈도우에 알려진 문제).
