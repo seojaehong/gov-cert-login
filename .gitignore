@@ -55,5 +55,7 @@
 !docs/HANDOFF_npm.md
 !app_link.py
 !docs/app_link.md
+!docs/vault.md
 !tests/test_app_link.py
+!tests/test_vault.py
 !tests/test_app_link_io.py
